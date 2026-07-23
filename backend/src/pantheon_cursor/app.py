@@ -4,9 +4,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -34,6 +37,36 @@ logger = logging.getLogger(__name__)
 
 SSE_PING_INTERVAL = 15.0
 TERMINAL_EVENT_TYPES = frozenset({"stop", "error"})
+
+
+def _package_root() -> Path | None:
+    configured = os.environ.get("PANTHEON_AGENT_PACKAGE_ROOT", "").strip()
+    if configured:
+        root = Path(configured).expanduser().resolve()
+        if (root / "docs").is_dir() or (root / "manifest.json").is_file():
+            return root
+
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).resolve().parent
+        candidates = (executable_dir.parent, executable_dir)
+    else:
+        # backend/src/pantheon_cursor/app.py -> package root
+        candidates = (Path(__file__).resolve().parents[3],)
+
+    for candidate in candidates:
+        if (candidate / "docs").is_dir() or (candidate / "manifest.json").is_file():
+            return candidate
+    return None
+
+
+def write_openapi_file(app: FastAPI) -> Path | None:
+    root = _package_root()
+    if root is None:
+        return None
+    out = root / "docs" / "openapi.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(app.openapi(), indent=2) + "\n", encoding="utf-8")
+    return out
 
 # Draft sessions are real ACP sessions that are not yet persisted as chats.
 # They are cleaned up by the client on clean transitions, and by the server as
@@ -674,4 +707,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     api.include_router(protected)
     app.include_router(api)
+    written = write_openapi_file(app)
+    if written is not None:
+        logger.info("Wrote OpenAPI schema to %s", written)
     return app

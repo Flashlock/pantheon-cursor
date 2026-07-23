@@ -19,9 +19,9 @@ Install into Pantheon Hub from a [GitHub Release](https://github.com/Flashlock/p
 
 Run `npm run setup` once, then use:
 
-- `npm run build` — production MFE, backend tests, OpenAPI route check, freeze `bin/pantheon-cursor.exe`
-- `npm run build:dev` — MFE once + console development launcher at the same binary path
-- `npm run dev` — development launcher without freezing
+- `npm run build` — production MFE, backend tests, generate OpenAPI from FastAPI, freeze `bin/pantheon-cursor.exe`
+- `npm run build:dev` — MFE once, generate OpenAPI from FastAPI, console development launcher at the same binary path
+- `npm run dev` — development launcher without freezing (OpenAPI rewritten on app create)
 - `npm run test` — backend pytest + frontend vitest
 
 The development launcher resolves this package independently of the Hub's sandbox working directory. It runs Uvicorn with reload rooted at `backend/src` and runs `vite build --watch` for the frontend. Both children inherit the launcher's OS standard handles. If either child exits unexpectedly, the launcher logs its exit code and terminates the sibling. Pantheon Hub remains responsible for final Windows process-tree cleanup with `taskkill /T`.
@@ -31,7 +31,7 @@ The development launcher resolves this package independently of the Hub's sandbo
 - `backend/` — FastAPI service
 - `frontend/` — Vite MFE source
 - `dist_mfe/` — generated frontend output served by Pantheon Hub
-- `docs/openapi.json` — package contract checked during release builds
+- `docs/openapi.json` — generated from FastAPI on every app create and build; do not edit by hand
 - `bin/pantheon-cursor.exe` — binary referenced by `manifest.json`
 - `manifest.json` — Pantheon agent package manifest (`com.pantheon.cursor`)
 

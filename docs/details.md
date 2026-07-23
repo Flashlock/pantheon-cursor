@@ -10,9 +10,9 @@ Pantheon Cursor runs the Cursor agent CLI against one configured workspace and e
 
 Run `npm run setup` once, then use:
 
-- `npm run build` to build the production MFE, run backend tests, validate the checked-in OpenAPI routes, and freeze the backend into `bin/pantheon-cursor.exe`.
-- `npm run build:dev` to build the MFE once and freeze the console development launcher into the same binary path.
-- `npm run dev` to run the development launcher in the current terminal without freezing it.
+- `npm run build` to build the production MFE, run backend tests, generate `docs/openapi.json` from FastAPI, and freeze the backend into `bin/pantheon-cursor.exe`.
+- `npm run build:dev` to build the MFE once, generate `docs/openapi.json` from FastAPI, and freeze the console development launcher into the same binary path.
+- `npm run dev` to run the development launcher in the current terminal without freezing it (OpenAPI is rewritten whenever the FastAPI app is created).
 
 The development launcher resolves this package independently of the Hub's sandbox working directory. It runs Uvicorn with reload rooted at `backend/src` and runs `vite build --watch` for the frontend. Both children inherit the launcher's OS standard handles. If either child exits unexpectedly, the launcher logs its exit code and terminates the sibling. Pantheon Hub remains responsible for final Windows process-tree cleanup with `taskkill /T`.
 
@@ -21,5 +21,5 @@ The development launcher resolves this package independently of the Hub's sandbo
 - `backend/` contains the FastAPI service.
 - `frontend/` contains the Vite MFE source.
 - `dist_mfe/` is generated frontend output served by Pantheon Hub.
-- `docs/openapi.json` is the package contract checked against the FastAPI application during release builds.
+- `docs/openapi.json` is generated from FastAPI (`app.openapi()`) on every app create and every build; do not edit it by hand.
 - `bin/pantheon-cursor.exe` is the binary referenced by `manifest.json`.
