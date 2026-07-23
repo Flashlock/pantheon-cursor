@@ -1,0 +1,14 @@
+{
+  "name": "pantheon-cursor",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "setup": "python scripts\\setup.py",
+    "build": ".venv\\Scripts\\python.exe scripts\\build.py release",
+    "build:dev": ".venv\\Scripts\\python.exe scripts\\build.py dev",
+    "dev": ".venv\\Scripts\\python.exe dev_launcher.py",
+    "test": ".venv\\Scripts\\python.exe -m pytest backend\\tests && npm --prefix frontend run test",
+    "package": ".venv\\Scripts\\python.exe scripts\\package_release.py",
+    "set-version": "python scripts\\set_version.py"
+  }
+}

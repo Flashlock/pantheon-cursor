@@ -1,0 +1,22 @@
+.venv/
+build/
+dist/
+dist_mfe/
+dist_release/
+bin/*.exe
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/__MACOSX/**
+
+# Local runtime / accidental path pollution — never commit
+.pantheon-data/
+.pantheon/
+%SystemDrive%/
+
+# Full Cursor brand kit dump (use assets/ for shipped icons)
+cursor-brand-assets/
+
+# Stale / accidental trees at repo root
+/mfe/
+/src/

@@ -1,0 +1,2 @@
+-e ./backend[test]
+pyinstaller>=6.0

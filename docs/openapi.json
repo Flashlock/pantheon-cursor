@@ -1,0 +1,355 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Pantheon Cursor",
+    "version": "0.1.0",
+    "description": "Workspace-scoped Cursor agent service."
+  },
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "health",
+        "tags": ["system"],
+        "responses": {
+          "200": { "description": "Agent health" }
+        }
+      }
+    },
+    "/api/v1/chats": {
+      "get": {
+        "operationId": "listChats",
+        "tags": ["chats"],
+        "responses": {
+          "200": { "description": "Known chats" }
+        }
+      },
+      "post": {
+        "operationId": "createChat",
+        "tags": ["chats"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateChat" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Chat created" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "patch": {
+        "operationId": "renameChat",
+        "tags": ["chats"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RenameChat" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Chat renamed" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteChat",
+        "tags": ["chats"],
+        "responses": {
+          "204": { "description": "Chat deleted" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/load": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "post": {
+        "operationId": "loadChat",
+        "tags": ["chats"],
+        "responses": {
+          "200": { "description": "Chat session loaded" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/config": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "post": {
+        "operationId": "setChatConfig",
+        "tags": ["chats"],
+        "responses": {
+          "200": { "description": "Configuration applied" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/mode": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "post": {
+        "operationId": "setChatMode",
+        "tags": ["chats"],
+        "responses": {
+          "200": { "description": "Mode applied" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/transcript": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "get": {
+        "operationId": "getChatTranscript",
+        "tags": ["chats"],
+        "summary": "Retained transcript snapshot for an idle chat",
+        "description": "Returns retained session events plus a `running` startup hint. `running` is not authoritative after a turn SSE is attached. See docs/TURN_STREAM.md.",
+        "responses": {
+          "200": {
+            "description": "Transcript snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatTranscript" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/prompt": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "post": {
+        "operationId": "sendPrompt",
+        "tags": ["chats"],
+        "responses": {
+          "202": { "description": "Prompt accepted; open turn-scoped SSE" },
+          "409": { "description": "Another prompt is already active" }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/cancel": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "post": {
+        "operationId": "cancelPrompt",
+        "tags": ["chats"],
+        "responses": {
+          "202": { "description": "Cancellation requested" }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "tags": ["chats"],
+        "responses": {
+          "200": {
+            "description": "Internal multi-session SSE (not used by MFE idle path)",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chats/{chat_id}/events": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ChatId" }
+      ],
+      "get": {
+        "operationId": "streamChatEvents",
+        "tags": ["chats"],
+        "summary": "Turn-scoped SSE for one chat",
+        "description": "Replay retained events, emit stream_ready, then live frames. Closes immediately after a terminal stop/error. Keepalive pings every 15s of silence. See docs/TURN_STREAM.md.",
+        "responses": {
+          "200": {
+            "description": "Turn-scoped server-sent events",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/config": {
+      "get": {
+        "operationId": "getConfig",
+        "tags": ["config"],
+        "parameters": [
+          {
+            "name": "chatId",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Cursor model, mode, and configuration options" }
+        }
+      }
+    },
+    "/api/v1/files": {
+      "get": {
+        "operationId": "listFiles",
+        "tags": ["workspace"],
+        "parameters": [
+          {
+            "name": "pattern",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "default": "*" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Workspace entries" }
+        }
+      }
+    },
+    "/api/v1/files/search": {
+      "get": {
+        "operationId": "searchFiles",
+        "tags": ["workspace"],
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1 }
+          },
+          {
+            "name": "pattern",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "default": "*" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Matching workspace files" }
+        }
+      }
+    },
+    "/api/v1/files/content": {
+      "get": {
+        "operationId": "readFile",
+        "tags": ["workspace"],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "UTF-8 file content" }
+        }
+      },
+      "put": {
+        "operationId": "writeFile",
+        "tags": ["workspace"],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Updated UTF-8 file content" }
+        }
+      }
+    },
+    "/api/v1/hitl/active": {
+      "get": {
+        "operationId": "listActiveHitl",
+        "tags": ["hitl"],
+        "responses": {
+          "200": { "description": "Active HITL requests" }
+        }
+      }
+    },
+    "/api/v1/hitl/{interrupt_id}/resolve": {
+      "parameters": [
+        {
+          "name": "interrupt_id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string" }
+        }
+      ],
+      "post": {
+        "operationId": "resolveHitl",
+        "tags": ["hitl"],
+        "responses": {
+          "204": { "description": "HITL request resolved" }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "mcp",
+        "tags": ["mcp"],
+        "responses": {
+          "200": { "description": "Cursor MCP notification endpoint" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "ChatId": {
+        "name": "chat_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      }
+    },
+    "schemas": {
+      "CreateChat": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "default": "New chat" }
+        }
+      },
+      "RenameChat": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1 }
+        }
+      },
+      "ChatTranscript": {
+        "type": "object",
+        "required": ["chatId", "sessionId", "running", "events"],
+        "properties": {
+          "chatId": { "type": "string" },
+          "sessionId": { "type": "string" },
+          "running": {
+            "type": "boolean",
+            "description": "Startup hint only; stream events are authoritative after SSE attaches"
+          },
+          "events": {
+            "type": "array",
+            "items": { "type": "object" },
+            "description": "Retained transcript events for the session"
+          }
+        }
+      }
+    }
+  }
+}
