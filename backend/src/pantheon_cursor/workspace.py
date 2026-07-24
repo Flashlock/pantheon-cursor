@@ -4,6 +4,7 @@ import asyncio
 import fnmatch
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from . import MAX_FILE_BYTES, MAX_SEARCH_RESULTS
@@ -102,12 +103,16 @@ class Workspace:
         hard-coded list. The .git directory is inherently excluded.
         """
         try:
+            run_kwargs: dict[str, int] = {}
+            if sys.platform == "win32":
+                run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             proc = subprocess.run(
                 ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
                 cwd=self.root,
                 capture_output=True,
                 timeout=30,
                 check=False,
+                **run_kwargs,
             )
         except (OSError, subprocess.SubprocessError):
             return None

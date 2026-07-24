@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import subprocess
+import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -127,6 +129,11 @@ class AcpClient:
 
     async def start(self) -> None:
         try:
+            # Windowed prod builds have no console; without CREATE_NO_WINDOW,
+            # Windows allocates a visible console for the Cursor ACP child.
+            spawn_kwargs: dict[str, Any] = {}
+            if sys.platform == "win32":
+                spawn_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             self.process = await asyncio.create_subprocess_exec(
                 *self.argv,
                 "acp",
@@ -135,6 +142,7 @@ class AcpClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=MAX_NDJSON_BYTES + 1,
+                **spawn_kwargs,
             )
             assert self.process.stdout and self.process.stdin and self.process.stderr
             self._stderr_task = asyncio.create_task(self._log_stderr(self.process.stderr))
