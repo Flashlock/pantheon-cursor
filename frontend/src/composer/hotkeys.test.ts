@@ -8,6 +8,7 @@ import {
   isFocusFileSearchShortcut,
   isInsideOpenMenu,
   isNewChatShortcut,
+  isSaveFileShortcut,
   parentDirectory,
   isToggleChatManagerShortcut,
   isToggleChatShortcut,
@@ -62,6 +63,11 @@ describe("hotkeys", () => {
     expect(isFocusFileSearchShortcut({ key: "f", ctrlKey: true, metaKey: false, shiftKey: true })).toBe(true);
     expect(isFocusFileSearchShortcut({ key: "F", metaKey: true, ctrlKey: false, shiftKey: true })).toBe(true);
     expect(isFocusFileSearchShortcut({ key: "f", ctrlKey: true, metaKey: false, shiftKey: false })).toBe(false);
+
+    expect(isSaveFileShortcut({ key: "s", ctrlKey: true, metaKey: false, shiftKey: false })).toBe(true);
+    expect(isSaveFileShortcut({ key: "S", metaKey: true, ctrlKey: false, shiftKey: false })).toBe(true);
+    expect(isSaveFileShortcut({ key: "s", ctrlKey: true, metaKey: false, shiftKey: true })).toBe(false);
+    expect(isSaveFileShortcut({ key: "s", ctrlKey: false, metaKey: false, shiftKey: false })).toBe(false);
   });
 
   it("navigates sidebar lists with arrow keys and enter", () => {

@@ -61,10 +61,13 @@ def permission_allow_once_option_id(params: dict[str, Any]) -> str:
 
 
 def hitl_summary(method: str, params: dict[str, Any]) -> str:
-    for key in ("title", "message", "question", "reason", "description", "summary"):
+    for key in ("title", "message", "question", "reason", "description", "summary", "overview"):
         value = params.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
+    name = params.get("name")
+    if method == "cursor/create_plan" and isinstance(name, str) and name.strip():
+        return name.strip()
 
     tool_call = _tool_call(params)
     if tool_call is not None:
@@ -92,3 +95,32 @@ def omit_null_plan(item: dict[str, Any]) -> dict[str, Any]:
         cleaned.pop("plan", None)
         return cleaned
     return item
+
+
+def plan_document_from_create_plan(params: dict[str, Any]) -> str | None:
+    """Build readable markdown for cursor/create_plan HITL (name/overview/plan/todos)."""
+    parts: list[str] = []
+    name = params.get("name")
+    if isinstance(name, str) and name.strip():
+        parts.append(f"# {name.strip()}")
+    overview = params.get("overview")
+    if isinstance(overview, str) and overview.strip():
+        parts.append(overview.strip())
+    plan = params.get("plan")
+    if isinstance(plan, str) and plan.strip():
+        parts.append(plan.strip())
+    todos = params.get("todos")
+    if isinstance(todos, list):
+        lines: list[str] = []
+        for item in todos:
+            if isinstance(item, dict):
+                content = item.get("content") or item.get("title") or item.get("text")
+                if isinstance(content, str) and content.strip():
+                    lines.append(f"- {content.strip()}")
+            elif isinstance(item, str) and item.strip():
+                lines.append(f"- {item.strip()}")
+        if lines:
+            parts.append("## Tasks\n" + "\n".join(lines))
+    if parts:
+        return "\n\n".join(parts)
+    return None

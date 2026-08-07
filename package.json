@@ -9,6 +9,7 @@
     "dev": ".venv\\Scripts\\python.exe dev_launcher.py",
     "test": ".venv\\Scripts\\python.exe -m pytest backend\\tests && npm --prefix frontend run test",
     "package": ".venv\\Scripts\\python.exe scripts\\package_release.py",
+    "vendor:cursor-agent": ".venv\\Scripts\\python.exe scripts\\vendor_cursor_agent.py",
     "set-version": "python scripts\\set_version.py"
   }
 }

@@ -7,7 +7,18 @@ export function hitlMatchesChat(item: HitlItem, chat?: Chat): boolean {
   return false;
 }
 
-export function hitlForChat(items: HitlItem[], chat?: Chat): HitlItem | undefined {
+/** Prefer ?hitl= / bootstrap focus, then chat-scoped pending item. */
+export function hitlForChat(
+  items: HitlItem[],
+  chat?: Chat,
+  focusedBreakpointId?: string,
+): HitlItem | undefined {
+  if (focusedBreakpointId) {
+    const focused = items.find(
+      (item) => item.breakpointId === focusedBreakpointId || item.id === focusedBreakpointId,
+    );
+    if (focused) return focused;
+  }
   return items.find((item) => hitlMatchesChat(item, chat));
 }
 
@@ -24,4 +35,15 @@ export function chatIdsWithHitl(items: HitlItem[], chats: Chat[]): Set<string> {
     }
   }
   return ids;
+}
+
+/** Resolve chat id for a focused HITL item (URL deep link). */
+export function chatIdForHitl(item: HitlItem, chats: Chat[]): string | undefined {
+  if (item.chatId && chats.some((chat) => chat.id === item.chatId)) {
+    return item.chatId;
+  }
+  if (item.sessionId) {
+    return chats.find((chat) => chat.sessionId === item.sessionId)?.id;
+  }
+  return undefined;
 }

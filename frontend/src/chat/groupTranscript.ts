@@ -1,7 +1,5 @@
 import type { StreamEvent } from "../types";
 
-const FILE_TOOL_PATTERN = /edit|write|replace|patch|apply|str_replace/i;
-
 export type ChatTurn = {
   userMessage?: StreamEvent;
   thoughts: StreamEvent[];
@@ -28,38 +26,73 @@ function extractPathFromPayload(payload: unknown): string | undefined {
   return undefined;
 }
 
-function toolName(event: StreamEvent): string {
-  return String(event.name || event.title || "");
+function extractPathFromLocations(locations: unknown): string | undefined {
+  if (!Array.isArray(locations)) return undefined;
+  for (const item of locations) {
+    const record = payloadRecord(item);
+    const path = record?.path;
+    if (typeof path === "string" && path.trim()) return path.trim();
+  }
+  return undefined;
 }
 
-export function isFileEditEvent(event: StreamEvent): boolean {
-  if (event.type === "file_change") return true;
-  if (event.type !== "tool_call" && event.type !== "tool_result") return false;
-  if (FILE_TOOL_PATTERN.test(toolName(event))) return true;
-  const path =
+function extractPathFromContent(content: unknown): string | undefined {
+  const single = payloadRecord(content);
+  if (single && typeof single.path === "string" && single.path.trim()) {
+    return single.path.trim();
+  }
+  if (!Array.isArray(content)) return undefined;
+  for (const item of content) {
+    const record = payloadRecord(item);
+    const path = record?.path;
+    if (typeof path === "string" && path.trim()) return path.trim();
+  }
+  return undefined;
+}
+
+function sanitizePath(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  const trimmed = path.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") return undefined;
+  return trimmed;
+}
+
+function resolveEventPath(event: StreamEvent): string | undefined {
+  const direct = sanitizePath(typeof event.path === "string" ? event.path : undefined);
+  if (direct) return direct;
+  const fromPayload = sanitizePath(
     extractPathFromPayload(event.input) ||
-    extractPathFromPayload(event.output) ||
-    extractPathFromPayload(event.content);
-  if (path) return true;
+      extractPathFromPayload(event.output) ||
+      extractPathFromContent(event.content),
+  );
+  if (fromPayload) return fromPayload;
   for (const raw of [event.input, event.output]) {
     if (typeof raw !== "string") continue;
     try {
       const parsed = JSON.parse(raw) as unknown;
-      if (extractPathFromPayload(parsed)) return true;
+      const path = sanitizePath(extractPathFromPayload(parsed));
+      if (path) return path;
     } catch {
       /* not JSON */
     }
   }
-  return false;
+  const raw = event.raw && typeof event.raw === "object" ? (event.raw as Record<string, unknown>) : undefined;
+  return (
+    sanitizePath(extractPathFromLocations(raw?.locations)) ||
+    sanitizePath(extractPathFromContent(raw?.content)) ||
+    undefined
+  );
 }
 
+export function isFileEditEvent(event: StreamEvent): boolean {
+  if (event.type === "file_change") return Boolean(resolveEventPath(event));
+  if (event.type !== "tool_call" && event.type !== "tool_result") return false;
+  return Boolean(resolveEventPath(event));
+}
+
+/** Real path only — never invents "unknown". Empty when path is missing. */
 export function fileChangePath(event: StreamEvent): string {
-  if (typeof event.path === "string" && event.path.trim()) return event.path.trim();
-  const fromPayload =
-    extractPathFromPayload(event.input) ||
-    extractPathFromPayload(event.output) ||
-    extractPathFromPayload(event.content);
-  return fromPayload || "unknown";
+  return resolveEventPath(event) || "";
 }
 
 export function fileChangePreview(event: StreamEvent): string | undefined {
@@ -103,6 +136,22 @@ function createTurn(): ChatTurn {
   return { thoughts: [], fileChanges: [], inline: [] };
 }
 
+/** Stable list key for a turn: user id → first event id → index fallback. */
+export function turnKey(turn: ChatTurn, index: number): string {
+  if (turn.userMessage?.id) return String(turn.userMessage.id);
+  for (const event of [
+    ...turn.thoughts,
+    ...turn.fileChanges,
+    ...turn.inline,
+    turn.assistantMessage,
+    turn.stop,
+    turn.error,
+  ]) {
+    if (event?.id) return String(event.id);
+  }
+  return `turn-${index}`;
+}
+
 export function groupTranscript(events: StreamEvent[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   let current = createTurn();
@@ -123,6 +172,9 @@ export function groupTranscript(events: StreamEvent[]): ChatTurn[] {
   };
 
   for (const event of events) {
+    if (event.pantheonInternal) {
+      continue;
+    }
     if (event.type === "message" && event.role === "user") {
       if (current.userMessage || current.assistantMessage || current.thoughts.length || current.fileChanges.length) {
         pushTurn();
@@ -142,7 +194,10 @@ export function groupTranscript(events: StreamEvent[]): ChatTurn[] {
     }
 
     if (event.type === "file_change" || isFileEditEvent(event)) {
-      current.fileChanges.push(event);
+      // Pathless file_change must not become a fake card; backend should error instead.
+      if (fileChangePath(event)) {
+        current.fileChanges.push(event);
+      }
       continue;
     }
 
@@ -151,7 +206,11 @@ export function groupTranscript(events: StreamEvent[]): ChatTurn[] {
       continue;
     }
 
-    if (event.type === "plan" || event.type === "todos") {
+    // plan/todos ACP streams are not UI (impostor lists removed).
+    if (event.type === "plan" || event.type === "todos" || event.type === "plan_card") {
+      continue;
+    }
+    if (event.type === "plan_link") {
       current.inline.push(event);
       continue;
     }
@@ -182,6 +241,9 @@ export function thoughtsHeader(events: StreamEvent[]): string {
     if (line) return line.length > 72 ? `${line.slice(0, 69)}…` : line;
   }
   const tool = events.find((event) => event.type === "tool_call" || event.type === "tool_result");
-  if (tool) return toolName(tool) || "Thoughts";
+  if (tool) {
+    const name = String(tool.name || tool.title || "").trim();
+    if (name) return name;
+  }
   return "Thoughts";
 }

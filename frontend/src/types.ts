@@ -52,6 +52,8 @@ export type StreamKind =
   | "tool_result"
   | "file_change"
   | "plan"
+  | "plan_card"
+  | "plan_link"
   | "todos"
   | "config"
   | "hitl"
@@ -80,6 +82,8 @@ export interface StreamEvent {
   input?: unknown;
   output?: unknown;
   plan?: unknown;
+  planUri?: string;
+  overview?: string;
   todos?: unknown[];
   configOptions?: ConfigOption[];
   modes?: {
@@ -99,6 +103,10 @@ export interface StreamEvent {
   timestamp?: string;
   path?: string;
   preview?: string;
+  toolCallId?: string;
+  raw?: unknown;
+  /** Silent backend recover turn — never render in chat. */
+  pantheonInternal?: boolean;
 }
 
 export interface HitlItem {
@@ -115,6 +123,15 @@ export interface HitlItem {
   payload?: Record<string, unknown>;
   sessionId?: string;
   chatId?: string;
+}
+
+export interface CursorSetup {
+  runtime: "ready" | "missing" | string;
+  auth: "ready" | "needed" | "unknown" | string;
+  detail?: string;
+  seed?: "ready" | "missing" | string;
+  loginUrl?: string;
+  workspaceAgentDir?: string;
 }
 
 declare global {

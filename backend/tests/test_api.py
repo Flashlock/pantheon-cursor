@@ -3,17 +3,42 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+import pantheon_cursor.app as app_mod
 from pantheon_cursor.app import create_app
 from pantheon_cursor.config import Settings
 
 
-@pytest.mark.asyncio
-async def test_health_auth_and_chat_basics(tmp_path):
-    fake = Path(__file__).with_name("fake_acp.py")
+def _patch_setup_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake: Path) -> None:
+    async def ready_setup(*_args, **_kwargs):
+        return {
+            "runtime": "ready",
+            "auth": "ready",
+            "detail": "test",
+            "seed": "ready",
+            "workspaceAgentDir": str(tmp_path / "bin" / "cursor-agent"),
+        }
+
+    monkeypatch.setattr(app_mod, "setup_status", ready_setup)
+    monkeypatch.setattr(
+        app_mod,
+        "workspace_cli_argv",
+        lambda _ws: (sys.executable, "-u", str(fake)),
+    )
+
+
+def _settings(
+    tmp_path: Path,
+    fake: Path,
+    *,
+    port: int,
+    hub_url: str | None = None,
+    hub_token: str | None = None,
+) -> Settings:
     settings = Settings(
         instance_id="instance-1",
         instance_nickname="My Cursor",
@@ -22,17 +47,29 @@ async def test_health_auth_and_chat_basics(tmp_path):
         workspace=tmp_path,
         data_dir=tmp_path / "data",
         cursor_argv=(sys.executable, "-u", str(fake)),
-        port=8765,
-        hub_url=None,
-        hub_token=None,
+        port=port,
+        hub_url=hub_url,
+        hub_token=hub_token,
     )
     settings.data_dir.mkdir()
-    app = create_app(settings)
+    return settings
+
+
+async def _wait_acp(app, want: str = "ready") -> None:
+    for _ in range(200):
+        if app.state.acp.status == want:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"ACP status={app.state.acp.status!r} detail={app.state.acp.detail!r}")
+
+
+@pytest.mark.asyncio
+async def test_health_auth_and_chat_basics(tmp_path, monkeypatch):
+    fake = Path(__file__).with_name("fake_acp.py")
+    _patch_setup_ready(monkeypatch, tmp_path, fake)
+    app = create_app(_settings(tmp_path, fake, port=8765))
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.acp.status != "starting":
-                break
-            await asyncio.sleep(0.01)
+        await _wait_acp(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             health = await client.get("/api/v1/health")
@@ -71,7 +108,6 @@ async def test_health_auth_and_chat_basics(tmp_path):
             await asyncio.sleep(0.05)
             listed = await client.get("/api/v1/chats", headers=headers)
             assert listed.json()[0]["chatId"] == chat["chatId"]
-            # Explicit titles are left alone on prompt.
             assert listed.json()[0]["title"] == "Test"
             renamed = await client.patch(
                 f"/api/v1/chats/{chat['chatId']}",
@@ -96,14 +132,15 @@ async def test_health_auth_and_chat_basics(tmp_path):
             )
             assert prompted.status_code == 202
             listed_default = await client.get("/api/v1/chats", headers=headers)
-            titled = next(item for item in listed_default.json() if item["chatId"] == default_chat["chatId"])
+            titled = next(
+                item for item in listed_default.json() if item["chatId"] == default_chat["chatId"]
+            )
             assert titled["title"] == "What about the README?"
             await client.delete(f"/api/v1/chats/{default_chat['chatId']}", headers=headers)
 
 
 @pytest.mark.asyncio
-async def test_draft_endpoints_promote_and_discard(tmp_path):
-    fake = Path(__file__).with_name("fake_acp.py")
+async def test_boot_without_setup_is_setup_required(tmp_path):
     settings = Settings(
         instance_id="instance-1",
         instance_nickname="My Cursor",
@@ -111,23 +148,66 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
         proxy_secret="secret",
         workspace=tmp_path,
         data_dir=tmp_path / "data",
-        cursor_argv=(sys.executable, "-u", str(fake)),
-        port=8766,
+        cursor_argv=(),
+        port=8764,
         hub_url=None,
         hub_token=None,
     )
     settings.data_dir.mkdir()
     app = create_app(settings)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.acp.status != "starting":
-                break
-            await asyncio.sleep(0.01)
+        await _wait_acp(app, want="setup_required")
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            health = await client.get("/api/v1/health")
+            assert health.status_code == 200
+            body = health.json()
+            assert body["acp"]["status"] == "setup_required"
+            assert body["acp"]["setup"]["runtime"] == "missing"
+            assert body["acp"]["setup"]["auth"] == "needed"
+
+
+@pytest.mark.asyncio
+async def test_transcript_loads_session_history(tmp_path, monkeypatch):
+    fake = Path(__file__).with_name("fake_acp.py")
+    _patch_setup_ready(monkeypatch, tmp_path, fake)
+    app = create_app(_settings(tmp_path, fake, port=8767))
+    async with app.router.lifespan_context(app):
+        await _wait_acp(app)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"authorization": "Bearer secret"}
+            created = await client.post(
+                "/api/v1/chats", headers=headers, json={"title": "History"}
+            )
+            assert created.status_code == 201
+            chat = created.json()
+            assert chat["sessionId"] in app.state.acp._sessions
+            transcript = await client.get(
+                f"/api/v1/chats/{chat['chatId']}/transcript",
+                headers=headers,
+            )
+            assert transcript.status_code == 200
+            events = transcript.json().get("events") or []
+            assert any(
+                event.get("type") == "message"
+                and event.get("role") == "user"
+                and "loaded history" in str(event.get("text") or "")
+                for event in events
+            ), events
+
+
+@pytest.mark.asyncio
+async def test_draft_endpoints_promote_and_discard(tmp_path, monkeypatch):
+    fake = Path(__file__).with_name("fake_acp.py")
+    _patch_setup_ready(monkeypatch, tmp_path, fake)
+    app = create_app(_settings(tmp_path, fake, port=8766))
+    async with app.router.lifespan_context(app):
+        await _wait_acp(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             headers = {"authorization": "Bearer secret"}
 
-            # A draft is a real session with modes but no chat-list entry.
             draft = await client.post("/api/v1/drafts", headers=headers)
             assert draft.status_code == 201
             state = draft.json()
@@ -135,7 +215,6 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
             assert state["modes"]["currentModeId"] == "agent"
             assert (await client.get("/api/v1/chats", headers=headers)).json() == []
 
-            # Draft config/mode apply while it is a draft.
             mode = await client.post(
                 f"/api/v1/drafts/{session_id}/mode",
                 headers=headers,
@@ -143,7 +222,6 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
             )
             assert mode.status_code == 200
 
-            # Promotion creates exactly one chat bound to the same session.
             promoted = await client.post(
                 f"/api/v1/drafts/{session_id}/promote",
                 headers=headers,
@@ -156,7 +234,6 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
             assert len(listed) == 1
             assert listed[0]["chatId"] == chat["chatId"]
 
-            # Once promoted it is no longer a draft, so draft routes 404.
             assert app.state.acp.is_draft(session_id) is False
             gone = await client.post(
                 f"/api/v1/drafts/{session_id}/mode",
@@ -165,7 +242,6 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
             )
             assert gone.status_code == 404
 
-            # A separate draft can be discarded and then 404s.
             other = (await client.post("/api/v1/drafts", headers=headers)).json()
             discard = await client.delete(
                 f"/api/v1/drafts/{other['sessionId']}", headers=headers
@@ -175,3 +251,76 @@ async def test_draft_endpoints_promote_and_discard(tmp_path):
             assert (await client.get("/api/v1/chats", headers=headers)).json()[0][
                 "chatId"
             ] == chat["chatId"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_does_not_auto_clear_hub_hitl(tmp_path, monkeypatch):
+    fake = Path(__file__).with_name("fake_acp.py")
+    _patch_setup_ready(monkeypatch, tmp_path, fake)
+    app = create_app(
+        _settings(tmp_path, fake, port=8770, hub_url="http://hub.test", hub_token="tok")
+    )
+    async with app.router.lifespan_context(app):
+        await _wait_acp(app)
+        hub = app.state.hub
+        hub.active = AsyncMock(return_value=[])  # type: ignore[method-assign]
+        hub.resolve = AsyncMock(return_value={"status": "RESOLVED"})  # type: ignore[method-assign]
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"authorization": "Bearer secret"}
+            created = await client.post(
+                "/api/v1/chats", headers=headers, json={"title": "No auto clear"}
+            )
+            chat = created.json()
+            prompt = await client.post(
+                f"/api/v1/chats/{chat['chatId']}/prompt",
+                headers=headers,
+                json={"text": "hello"},
+            )
+            assert prompt.status_code == 202
+            hub.resolve.assert_not_awaited()
+            hub.active.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_resolves_active_hub_hitl(tmp_path, monkeypatch):
+    fake = Path(__file__).with_name("fake_acp.py")
+    _patch_setup_ready(monkeypatch, tmp_path, fake)
+    app = create_app(
+        _settings(tmp_path, fake, port=8775, hub_url="http://hub.test", hub_token="tok")
+    )
+    async with app.router.lifespan_context(app):
+        await _wait_acp(app)
+        hub = app.state.hub
+        hub.active = AsyncMock(
+            return_value=[
+                {
+                    "breakpointId": "cursor_stopme",
+                    "payloadContext": {"chatId": "will-replace", "sessionId": "will-replace"},
+                }
+            ]
+        )  # type: ignore[method-assign]
+        hub.resolve = AsyncMock(return_value={"status": "RESOLVED"})  # type: ignore[method-assign]
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"authorization": "Bearer secret"}
+            created = await client.post(
+                "/api/v1/chats", headers=headers, json={"title": "Stop hard"}
+            )
+            chat = created.json()
+            chat_id = chat["chatId"]
+            session_id = chat["sessionId"]
+            hub.active = AsyncMock(
+                return_value=[
+                    {
+                        "breakpointId": "cursor_stopme",
+                        "payloadContext": {"chatId": chat_id, "sessionId": session_id},
+                    }
+                ]
+            )  # type: ignore[method-assign]
+            cancelled = await client.post(f"/api/v1/chats/{chat_id}/cancel", headers=headers)
+            assert cancelled.status_code == 202
+            hub.active.assert_awaited()
+            hub.resolve.assert_awaited_once()
+            assert hub.resolve.await_args.args[0] == "cursor_stopme"
+            assert hub.resolve.await_args.args[1] == {"outcome": {"outcome": "cancelled"}}

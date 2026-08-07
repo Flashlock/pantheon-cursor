@@ -1,6 +1,7 @@
 import type {
   Chat,
   ChatTranscript,
+  CursorSetup,
   FileContent,
   FileEntry,
   HitlItem,
@@ -22,7 +23,17 @@ const proxyUrl = (path: string) => {
 
 const detail = async (response: Response) => {
   try {
-    const body = (await response.json()) as { detail?: unknown; message?: unknown };
+    const body = (await response.json()) as {
+      detail?: unknown;
+      message?: unknown;
+      code?: unknown;
+      status?: unknown;
+    };
+    if (body.code === "acp_unavailable") {
+      const status = body.status != null ? String(body.status) : "unavailable";
+      const message = body.detail != null ? String(body.detail) : "Cursor ACP is unavailable";
+      return `Cursor ACP ${status}: ${message}`;
+    }
     return String(body.detail ?? body.message ?? response.statusText);
   } catch {
     return response.statusText || `Request failed (${response.status})`;
@@ -83,12 +94,12 @@ export const api = {
   getTranscript: (chatId: string) =>
     request<ChatTranscript>(`/api/v1/chats/${encodeURIComponent(chatId)}/transcript`),
   setConfig: (chatId: string, optionId: string, value: unknown) =>
-    request<void>(`/api/v1/chats/${encodeURIComponent(chatId)}/config`, {
+    request<Record<string, unknown>>(`/api/v1/chats/${encodeURIComponent(chatId)}/config`, {
       method: "POST",
       body: JSON.stringify({ optionId, value }),
     }),
   setMode: (chatId: string, modeId: string) =>
-    request<void>(`/api/v1/chats/${encodeURIComponent(chatId)}/mode`, {
+    request<Record<string, unknown>>(`/api/v1/chats/${encodeURIComponent(chatId)}/mode`, {
       method: "POST",
       body: JSON.stringify({ modeId }),
     }),
@@ -142,10 +153,37 @@ export const api = {
       await request<FileEntry[] | { matches: FileEntry[] }>(`/api/v1/files/search?query=${encodeURIComponent(query)}`),
       "matches",
     ),
+  searchPaths: async (query: string) =>
+    unwrap<string | FileEntry>(
+      await request<{ paths: Array<string | FileEntry>; entries?: FileEntry[] }>(
+        `/api/v1/files/paths?query=${encodeURIComponent(query)}`,
+      ),
+      "paths",
+    ).map(normalizeFile),
   readFile: (path: string) =>
     request<FileContent>(`/api/v1/files/content?path=${encodeURIComponent(path)}`),
+  readPlan: (path: string) =>
+    request<
+      FileContent & {
+        absolutePath?: string;
+        sessionId?: string;
+        name?: string;
+        body?: string;
+        todos?: Array<{ id?: string; content?: string; status?: string }>;
+      }
+    >(`/api/v1/plans/content?path=${encodeURIComponent(path)}`),
   writeFile: (path: string, content: string) =>
     request<FileContent>(`/api/v1/files/content?path=${encodeURIComponent(path)}`, { method: "PUT", body: JSON.stringify({ content }) }),
+  deleteFile: (path: string) =>
+    request<{ path: string; deleted: boolean }>(
+      `/api/v1/files/content?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
+  renameFile: (fromPath: string, toPath: string) =>
+    request<{ path: string; renamed: boolean }>("/api/v1/files/rename", {
+      method: "POST",
+      body: JSON.stringify({ fromPath, toPath }),
+    }),
   activeHitl: async () =>
     unwrap<HitlItem>(
       await request<HitlItem[] | { items: HitlItem[] } | { active: HitlItem[] }>("/api/v1/hitl/active"),
@@ -156,6 +194,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ answer: resolution }),
     }),
+  getCursorSetup: () => request<CursorSetup>("/api/v1/cursor/setup"),
+  installCursorAgent: () => request<CursorSetup>("/api/v1/cursor/install", { method: "POST" }, 120_000),
+  startCursorLogin: () =>
+    request<CursorSetup & { loginUrl?: string }>("/api/v1/cursor/login/start", { method: "POST" }, 60_000),
+  saveCursorApiKey: (apiKey: string) =>
+    request<CursorSetup>("/api/v1/cursor/login/api-key", {
+      method: "POST",
+      body: JSON.stringify({ apiKey }),
+    }),
+  logoutCursor: () => request<CursorSetup>("/api/v1/cursor/logout", { method: "POST" }),
 };
 
 export async function streamEvents(

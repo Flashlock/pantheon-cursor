@@ -69,6 +69,15 @@ def main() -> None:
 
     if args.mode == "release":
         run([sys.executable, "-m", "pytest", "backend"])
+        seed = PACKAGE_ROOT / "bin" / "cursor-agent"
+        node = seed / "node.exe"
+        index = seed / "index.js"
+        if not (node.is_file() and index.is_file()):
+            print(
+                "warning: bin/cursor-agent seed missing; "
+                "run python scripts/vendor_cursor_agent.py before packaging",
+                flush=True,
+            )
 
     generate_openapi()
 

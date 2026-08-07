@@ -17,8 +17,10 @@ import {
   useImperativeHandle,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
 } from "react";
 
+import { externalValueAction } from "./externalValue";
 import { MentionNode } from "./MentionNode";
 import {
   $insertMention,
@@ -66,27 +68,69 @@ function MentionQueryPlugin({ onMentionQuery }: { onMentionQuery?: (query: strin
   return null;
 }
 
-/** Only reset editor when parent clears value (after send), not on every keystroke. */
-function ExternalValuePlugin({ value }: { value: string }) {
+/**
+ * Sync parent `value` into Lexical:
+ * - hydrate non-empty value into an empty editor (ChatOverlay remount / Zustand restore)
+ * - clear when parent clears after send
+ * - ignore non-empty value while the editor already has text (live typing)
+ */
+function ExternalValuePlugin({
+  value,
+  hydratingRef,
+}: {
+  value: string;
+  hydratingRef: MutableRefObject<boolean>;
+}) {
   const [editor] = useLexicalComposerContext();
   const cleared = useRef(true);
   useEffect(() => {
-    if (value !== "") {
-      cleared.current = false;
+    let editorText = "";
+    editor.getEditorState().read(() => {
+      editorText = $serializeEditorContent();
+    });
+    const action = externalValueAction({
+      value,
+      editorText,
+      wasCleared: cleared.current,
+    });
+    if (action === "noop") {
+      if (value === "") {
+        if (editorText === "") cleared.current = true;
+      } else {
+        cleared.current = false;
+        hydratingRef.current = false;
+      }
       return;
     }
-    if (cleared.current) return;
-    editor.update(() => {
-      const current = $serializeEditorContent();
-      if (current === "") {
+    hydratingRef.current = true;
+    if (action === "hydrate") {
+      cleared.current = false;
+      editor.update(
+        () => {
+          $populateFromPrompt(value);
+          $getRoot().selectEnd();
+        },
+        {
+          onUpdate: () => {
+            hydratingRef.current = false;
+          },
+        },
+      );
+      return;
+    }
+    editor.update(
+      () => {
+        $populateFromPrompt("");
         cleared.current = true;
-        return;
-      }
-      $populateFromPrompt("");
-      cleared.current = true;
-      $getRoot().selectStart();
-    });
-  }, [editor, value]);
+        $getRoot().selectStart();
+      },
+      {
+        onUpdate: () => {
+          hydratingRef.current = false;
+        },
+      },
+    );
+  }, [editor, value, hydratingRef]);
   return null;
 }
 
@@ -123,6 +167,7 @@ function KeyDownPlugin({ onKeyDown }: { onKeyDown?: (event: KeyboardEvent) => bo
 
 function ComposerEditorInner({
   editorRef,
+  hydratingRef,
   value,
   onChange,
   onMentionQuery,
@@ -131,7 +176,10 @@ function ComposerEditorInner({
   placeholder,
   minRows,
   maxRows,
-}: ComposerEditorProps & { editorRef: React.MutableRefObject<LexicalEditor | null> }) {
+}: ComposerEditorProps & {
+  editorRef: MutableRefObject<LexicalEditor | null>;
+  hydratingRef: MutableRefObject<boolean>;
+}) {
   const [editor] = useLexicalComposerContext();
   useEffect(() => {
     editorRef.current = editor;
@@ -156,12 +204,13 @@ function ComposerEditorInner({
       <HistoryPlugin />
       <OnChangePlugin
         onChange={(editorState) => {
+          if (hydratingRef.current) return;
           editorState.read(() => {
             onChange($serializeEditorContent());
           });
         }}
       />
-      <ExternalValuePlugin value={value} />
+      <ExternalValuePlugin value={value} hydratingRef={hydratingRef} />
       <MentionQueryPlugin onMentionQuery={onMentionQuery} />
       <DisabledPlugin disabled={disabled} />
       <AutoFocusPlugin enabled={!disabled} />
@@ -175,6 +224,8 @@ const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(fun
   ref,
 ) {
   const editorRef = useRef<LexicalEditor | null>(null);
+  // Suppress empty OnChange before hydrate effect runs when remounting with a stored draft.
+  const hydratingRef = useRef(props.value !== "");
   const { disabled } = props;
 
   useImperativeHandle(ref, () => ({
@@ -211,7 +262,7 @@ const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(fun
         },
       }}
     >
-      <ComposerEditorInner {...props} editorRef={editorRef} />
+      <ComposerEditorInner {...props} editorRef={editorRef} hydratingRef={hydratingRef} />
     </LexicalComposer>
   );
 });

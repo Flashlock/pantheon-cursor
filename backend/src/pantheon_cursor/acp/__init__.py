@@ -1,5 +1,5 @@
 """Cursor Agent Client Protocol integration."""
 
-from .process import AcpClient, AcpError
+from .process import AcpClient, AcpError, AcpUnavailable
 
-__all__ = ["AcpClient", "AcpError"]
+__all__ = ["AcpClient", "AcpError", "AcpUnavailable"]

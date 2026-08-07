@@ -94,6 +94,35 @@ class Workspace:
 
         await asyncio.to_thread(operation)
 
+    async def delete(self, relative: str) -> None:
+        def operation() -> None:
+            path = self.resolve(relative)
+            if path.is_symlink():
+                raise WorkspaceError("symbolic links cannot be deleted")
+            if not path.is_file():
+                if path.is_dir():
+                    raise WorkspaceError("directories cannot be deleted")
+                raise WorkspaceError("file not found")
+            path.unlink()
+
+        await asyncio.to_thread(operation)
+
+    async def rename(self, from_relative: str, to_relative: str) -> None:
+        def operation() -> None:
+            source = self.resolve(from_relative)
+            if source.is_symlink():
+                raise WorkspaceError("symbolic links cannot be renamed")
+            if not source.is_file():
+                if source.is_dir():
+                    raise WorkspaceError("directories cannot be renamed")
+                raise WorkspaceError("file not found")
+            dest = self.resolve(to_relative, for_write=True)
+            if dest.exists():
+                raise WorkspaceError("destination already exists")
+            source.rename(dest)
+
+        await asyncio.to_thread(operation)
+
     def _git_files(self) -> list[str] | None:
         """Relative file paths honoring .gitignore, or None if not a usable git repo.
 
@@ -151,6 +180,21 @@ class Workspace:
             # after sorting so ordinary source fills the budget before dotfiles.
             matched.sort(key=lambda rel: (_dot_rank(rel), rel.lower()))
             return matched[:MAX_SEARCH_RESULTS]
+
+        return await asyncio.to_thread(operation)
+
+    async def paths_matching(self, query: str) -> list[str]:
+        """Return every candidate path whose relative path contains query (uncapped)."""
+        needle = (query or "").casefold().strip()
+        if not needle:
+            return []
+
+        def operation() -> list[str]:
+            matched = [
+                rel for rel in self._candidate_files() if needle in rel.casefold()
+            ]
+            matched.sort(key=lambda rel: (_dot_rank(rel), rel.lower()))
+            return matched
 
         return await asyncio.to_thread(operation)
 

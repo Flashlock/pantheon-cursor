@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pantheon_cursor import MAX_NDJSON_BYTES
+
+# REMOVEME: see pantheon_cursor.acp_debug module docstring
+from pantheon_cursor.acp_debug import acp_debug
 
 log = logging.getLogger(__name__)
 RequestHandler = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -21,6 +25,9 @@ class RpcError(RuntimeError):
         self.data = data
 
 
+DisconnectHandler = Callable[[BaseException], None]
+
+
 class JsonRpc:
     def __init__(
         self,
@@ -28,15 +35,18 @@ class JsonRpc:
         writer: asyncio.StreamWriter,
         on_request: RequestHandler,
         on_notification: NotificationHandler,
+        on_disconnect: DisconnectHandler | None = None,
     ):
         self.reader = reader
         self.writer = writer
         self.on_request = on_request
         self.on_notification = on_notification
+        self.on_disconnect = on_disconnect
         self._next_id = 1
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._write_lock = asyncio.Lock()
         self._reader_task: asyncio.Task[None] | None = None
+        self._intentional_close = False
 
     def start(self) -> None:
         if self._reader_task is not None:
@@ -44,11 +54,14 @@ class JsonRpc:
         self._reader_task = asyncio.create_task(self._read_loop(), name="acp-jsonrpc-reader")
 
     async def close(self) -> None:
+        self._intentional_close = True
         if self._reader_task:
             self._reader_task.cancel()
             await asyncio.gather(self._reader_task, return_exceptions=True)
-        self.writer.close()
-        await self.writer.wait_closed()
+            self._reader_task = None
+        with contextlib.suppress(Exception):
+            self.writer.close()
+            await self.writer.wait_closed()
         self._fail_pending(RpcError("ACP transport closed"))
 
     async def _send(self, message: dict[str, Any]) -> None:
@@ -87,15 +100,23 @@ class JsonRpc:
                     message = json.loads(line)
                 except json.JSONDecodeError:
                     log.error("Ignoring invalid ACP JSON")
+                    # REMOVEME: see pantheon_cursor.acp_debug module docstring
+                    acp_debug("acp.transport", reason="invalid_json")
                     continue
                 if not isinstance(message, dict):
                     continue
                 if "method" in message and "id" in message:
+                    # Client requests (HITL) can block for a long time; do not stall the reader.
                     asyncio.create_task(self._handle_request(message))
                 elif "method" in message:
-                    asyncio.create_task(
-                        self.on_notification(str(message["method"]), message.get("params") or {})
-                    )
+                    # Await notifications so session/load history is in the retained
+                    # buffer before the matching RPC response completes.
+                    try:
+                        await self.on_notification(
+                            str(message["method"]), message.get("params") or {}
+                        )
+                    except Exception:
+                        log.exception("ACP notification handler failed")
                 elif "id" in message:
                     future = self._pending.get(message["id"])
                     if future and not future.done():
@@ -114,7 +135,12 @@ class JsonRpc:
             raise
         except Exception as exc:
             log.error("ACP reader stopped: %s", exc)
+            # REMOVEME: see pantheon_cursor.acp_debug module docstring
+            acp_debug("acp.transport", reason="reader_stopped", error=type(exc).__name__)
             self._fail_pending(exc)
+            if not self._intentional_close and self.on_disconnect is not None:
+                with contextlib.suppress(Exception):
+                    self.on_disconnect(exc)
 
     async def _handle_request(self, message: dict[str, Any]) -> None:
         request_id = message["id"]

@@ -156,6 +156,16 @@ button { font: inherit; }
 .markdown pre { overflow: auto; padding: 10px; border: 1px solid #30323a; border-radius: 8px; background: #0d0e12; }
 .markdown code { font-family: "Cascadia Code", monospace; font-size: .9em; }
 .markdown :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: #292b33; }
+.markdown .mermaid {
+  overflow: auto;
+  margin: .45em 0;
+  padding: 10px;
+  border: 1px solid #30323a;
+  border-radius: 8px;
+  background: #0d0e12;
+}
+.markdown .mermaid svg { max-width: 100%; height: auto; display: block; }
+.markdown .mermaid-loading { min-height: 48px; }
 .markdown table { border-collapse: collapse; width: 100%; } .markdown th, .markdown td { padding: 5px 8px; border: 1px solid #353842; text-align: left; }
 
 .toast-stack { position: fixed; z-index: 20; bottom: 12px; right: 12px; width: min(390px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px; }

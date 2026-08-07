@@ -4,6 +4,8 @@ dist/
 dist_mfe/
 dist_release/
 bin/*.exe
+# Vendored Cursor agent CLI seed (populated by scripts/vendor_cursor_agent.py)
+bin/cursor-agent/
 **/__pycache__/
 *.py[cod]
 .pytest_cache/
@@ -20,3 +22,7 @@ cursor-brand-assets/
 # Stale / accidental trees at repo root
 /mfe/
 /src/
+
+frontend/node_modules/
+node_modules/
+

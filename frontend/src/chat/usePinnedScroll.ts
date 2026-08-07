@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import type { VirtuosoHandle } from "react-virtuoso";
 
 export const NEAR_BOTTOM_PX = 80;
 
@@ -12,78 +13,113 @@ export function isNearBottom(metrics: ScrollMetrics, threshold = NEAR_BOTTOM_PX)
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight < threshold;
 }
 
-/** Sentinel left the viewport: stay unpinned until it intersects again (ignore near-bottom clamp). */
-export function pinnedFromSentinelIntersection(isIntersecting: boolean): boolean {
-  return isIntersecting;
+/**
+ * User-scroll pin sample. Returns next pinned state, or null to leave pin unchanged
+ * (programmatic settle — layout/app scroll must not invent user scroll-away).
+ */
+export function pinFromUserScroll(options: {
+  programmatic: boolean;
+  nearBottom: boolean;
+}): boolean | null {
+  if (options.programmatic) return null;
+  return options.nearBottom;
 }
 
-export function usePinnedScroll() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const bottomSentinelRef = useRef<HTMLDivElement>(null);
+/**
+ * Sentinel pin sample.
+ * - Intersecting → pin (user returned to bottom).
+ * - Not intersecting while already pinned → ignore (content growth; user-scroll handler unpins).
+ * - Not intersecting while unpinned → stay unpinned.
+ * - Programmatic settle → ignore.
+ */
+export function pinFromSentinel(options: {
+  programmatic: boolean;
+  isIntersecting: boolean;
+  pinned: boolean;
+}): boolean | null {
+  if (options.programmatic) return null;
+  if (options.isIntersecting) return true;
+  if (options.pinned) return null;
+  return false;
+}
+
+/** When pinned, grow in content height should keep the viewport snapped to bottom. */
+export function shouldFollowPinOnResize(options: {
+  pinned: boolean;
+  prevHeight: number;
+  nextHeight: number;
+}): boolean {
+  return options.pinned && options.nextHeight > options.prevHeight;
+}
+
+/** Map Virtuoso at-bottom samples onto pin state (null = leave unchanged). */
+export function pinFromAtBottom(options: {
+  atBottom: boolean;
+  pinned: boolean;
+}): boolean | null {
+  if (options.atBottom) return true;
+  if (options.pinned) return false;
+  return null;
+}
+
+/** followOutput scaler: stick to bottom only while pinned. */
+export function followOutputWhenPinned(pinned: boolean): "auto" | false {
+  return pinned ? "auto" : false;
+}
+
+/**
+ * Pin + scroll-to-bottom for a Virtuoso-owned chat scroller.
+ * DOM sentinel / ResizeObserver are not used — Virtuoso followOutput + atBottomStateChange own follow.
+ */
+export function usePinnedScroll(itemCount: number) {
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
   const pinnedRef = useRef(true);
+  const itemCountRef = useRef(itemCount);
+  itemCountRef.current = itemCount;
   const [isPinned, setIsPinned] = useState(true);
 
-  const updatePinnedFromScroll = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const near = isNearBottom({
-      scrollHeight: el.scrollHeight,
-      scrollTop: el.scrollTop,
-      clientHeight: el.clientHeight,
-    });
-    pinnedRef.current = near;
-    setIsPinned(near);
+  const applyPin = useCallback((next: boolean) => {
+    pinnedRef.current = next;
+    setIsPinned(next);
   }, []);
 
-  useEffect(() => {
-    const container = containerRef.current;
-    const sentinel = bottomSentinelRef.current;
-    if (!container || !sentinel) return;
+  const scrollToBottom = useCallback(
+    (opts?: { force?: boolean; behavior?: ScrollBehavior }) => {
+      const force = opts?.force ?? false;
+      if (!force && !pinnedRef.current) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        const next = pinnedFromSentinelIntersection(entry.isIntersecting);
-        pinnedRef.current = next;
-        setIsPinned(next);
-      },
-      { root: container, threshold: 0 },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, []);
+      const index = itemCountRef.current - 1;
+      if (index < 0) return;
 
-  const scrollToBottom = useCallback((opts?: { force?: boolean; behavior?: ScrollBehavior }) => {
-    const force = opts?.force ?? false;
-    const behavior = opts?.behavior ?? "auto";
-    if (!force && !pinnedRef.current) return;
+      if (force) {
+        applyPin(true);
+      }
 
-    const el = containerRef.current;
-    if (!el) return;
-
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (force) {
-          pinnedRef.current = true;
-          setIsPinned(true);
-        } else if (!pinnedRef.current) {
-          return;
-        }
-        el.scrollTo({ top: el.scrollHeight, behavior });
+      virtuosoRef.current?.scrollToIndex({
+        index,
+        align: "end",
+        behavior: opts?.behavior === "smooth" ? "smooth" : "auto",
       });
-    });
-  }, []);
+    },
+    [applyPin],
+  );
 
-  const onContainerScroll = useCallback(() => {
-    updatePinnedFromScroll();
-  }, [updatePinnedFromScroll]);
+  const onAtBottomStateChange = useCallback(
+    (atBottom: boolean) => {
+      const next = pinFromAtBottom({ atBottom, pinned: pinnedRef.current });
+      if (next === null) return;
+      applyPin(next);
+    },
+    [applyPin],
+  );
+
+  const followOutput = useCallback(() => followOutputWhenPinned(pinnedRef.current), []);
 
   return {
-    containerRef,
-    bottomSentinelRef,
+    virtuosoRef,
     isPinned,
     scrollToBottom,
-    onContainerScroll,
+    onAtBottomStateChange,
+    followOutput,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { nextActiveChatId } from "./nextActiveChatId";
+import { nextActiveChatId, shouldAutoStartDraft } from "./nextActiveChatId";
 
 describe("nextActiveChatId", () => {
   it("preserves draft mode when current is undefined", () => {
@@ -58,5 +58,53 @@ describe("nextActiveChatId", () => {
         draftSessionId: "draft-1",
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("shouldAutoStartDraft", () => {
+  it("starts a draft only when there are zero chats and nothing else pending", () => {
+    expect(
+      shouldAutoStartDraft({
+        chatLoading: false,
+        chatCount: 0,
+        draftSessionId: undefined,
+        draftCreating: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("does not start a draft when chats already exist", () => {
+    expect(
+      shouldAutoStartDraft({
+        chatLoading: false,
+        chatCount: 2,
+        draftSessionId: undefined,
+        draftCreating: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("does not start while loading, drafting, or creating", () => {
+    expect(
+      shouldAutoStartDraft({
+        chatLoading: true,
+        chatCount: 0,
+        draftSessionId: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoStartDraft({
+        chatLoading: false,
+        chatCount: 0,
+        draftSessionId: "draft-1",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoStartDraft({
+        chatLoading: false,
+        chatCount: 0,
+        draftCreating: true,
+      }),
+    ).toBe(false);
   });
 });

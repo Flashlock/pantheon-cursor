@@ -4,10 +4,10 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
-import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,20 +16,49 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, R
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .acp import AcpClient, AcpError
+from .acp import AcpClient, AcpError, AcpUnavailable
 from .acp.process import PromptConflict
 from .acp.rpc import RpcError
+# REMOVEME: see pantheon_cursor.acp_debug module docstring
+from .acp_debug import acp_debug, configure_acp_debug, summarize_hitl_outcome
 from .auth import require_proxy_secret
 from .chat_title import is_default_chat_title, title_from_prompt
 from .config import Settings
+from .cursor_runtime import package_root_from_env, plans_dir_for_workspace
+from .cursor_setup import (
+    CursorSetupError,
+    LoginSession,
+    delete_api_key,
+    install_runtime,
+    run_logout,
+    setup_is_ready,
+    setup_status,
+    start_login,
+    workspace_cli_argv,
+    write_api_key,
+)
 from .hub import HubClient, HubError
 from .hitl_payload import (
     hitl_summary,
     is_read_only_permission,
     permission_allow_once_option_id,
 )
-from .hitl_registry import HitlRegistry
+from .hitl_resolve import (
+    HubInterruptError,
+    hub_items_for_chat,
+    raise_hub_interrupt,
+    resolve_hub_interrupt,
+)
+from .plan_contract import accepted_create_plan_outcome, resolve_create_plan
+from .plan_file import PlanFileError, read_plan_file
+from .plan_recover import coerce_plan_uri, find_recent_plan_uri
 from .mcp import NotifyMcp
+from .operator_question import (
+    OperatorQuestionError,
+    format_ask_question_acp_outcome,
+    raise_operator_question,
+    validate_questions,
+)
 from .session_index import SessionIndex, SessionRecord
 from .workspace import Workspace, WorkspaceError
 
@@ -39,28 +68,8 @@ SSE_PING_INTERVAL = 15.0
 TERMINAL_EVENT_TYPES = frozenset({"stop", "error"})
 
 
-def _package_root() -> Path | None:
-    configured = os.environ.get("PANTHEON_AGENT_PACKAGE_ROOT", "").strip()
-    if configured:
-        root = Path(configured).expanduser().resolve()
-        if (root / "docs").is_dir() or (root / "manifest.json").is_file():
-            return root
-
-    if getattr(sys, "frozen", False):
-        executable_dir = Path(sys.executable).resolve().parent
-        candidates = (executable_dir.parent, executable_dir)
-    else:
-        # backend/src/pantheon_cursor/app.py -> package root
-        candidates = (Path(__file__).resolve().parents[3],)
-
-    for candidate in candidates:
-        if (candidate / "docs").is_dir() or (candidate / "manifest.json").is_file():
-            return candidate
-    return None
-
-
 def write_openapi_file(app: FastAPI) -> Path | None:
-    root = _package_root()
+    root = package_root_from_env()
     if root is None:
         return None
     out = root / "docs" / "openapi.json"
@@ -103,10 +112,14 @@ async def _stream_subscribe_with_ping(
     """Yield SSE frames with keepalive that does not cancel the subscriber.
 
     Race next event vs sleep. On timer: emit ping and leave the event waiter
-    running. On terminal (when enabled): emit then end the HTTP body.
+    running. On terminal (when enabled): emit then end the HTTP body, but only
+    after ``stream_ready`` so historical stop/error in replay does not EOF the
+    turn stream before live events.
     """
     iterator = subscribe.__aiter__()
     next_event: asyncio.Task[dict[str, Any] | None] = asyncio.create_task(_anext_or_end(iterator))
+    # Historical replay may include prior stop/error; only end after stream_ready.
+    live = False
     try:
         while True:
             timer = asyncio.create_task(asyncio.sleep(SSE_PING_INTERVAL))
@@ -126,8 +139,10 @@ async def _stream_subscribe_with_ping(
             event = next_event.result()
             if event is None:
                 break
+            if event.get("type") == "stream_ready":
+                live = True
             yield sse_data_frame(event)
-            if end_on_terminal and is_terminal_event(event):
+            if end_on_terminal and live and is_terminal_event(event):
                 break
             next_event = asyncio.create_task(_anext_or_end(iterator))
     finally:
@@ -167,9 +182,20 @@ class FileWrite(BaseModel):
     content: str
 
 
+class FileRename(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    from_path: str = Field(alias="fromPath")
+    to_path: str = Field(alias="toPath")
+
+
 class ResolveBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     answer: Any = Field(alias="resolution")
+
+
+class ApiKeyBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    api_key: str = Field(alias="apiKey", min_length=1)
 
 
 def _now() -> str:
@@ -178,12 +204,13 @@ def _now() -> str:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or Settings.from_env()
+    # REMOVEME: see pantheon_cursor.acp_debug module docstring
+    configure_acp_debug(resolved.data_dir)
     index = SessionIndex(resolved.data_dir)
     workspace = Workspace(resolved.workspace)
     hub = HubClient(resolved.hub_url, resolved.hub_token, resolved.instance_id)
     mcp = NotifyMcp(resolved.port)
     acp_holder: dict[str, AcpClient] = {}
-    hitl_registry = HitlRegistry()
 
     async def handle_hitl(method: str, params: dict[str, Any]) -> Any:
         if method == "session/request_permission" and is_read_only_permission(params):
@@ -193,122 +220,157 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "optionId": permission_allow_once_option_id(params),
                 }
             }
-        breakpoint_id = f"cursor_{uuid.uuid4().hex}"
-        headline = {
-            "session/request_permission": "Cursor requests permission",
-            "cursor/ask_question": "Cursor asks a question",
-            "cursor/create_plan": "Cursor proposes a plan",
-        }[method]
-        summary = hitl_summary(method, params)
         session_id = params.get("sessionId") if isinstance(params.get("sessionId"), str) else None
         chat_id: str | None = None
         if session_id:
             record = await index.get_by_session(session_id)
             if record is not None:
                 chat_id = record.chat_id
+
+        # create_plan → always accept; emit plan_link from path hint or local disk.
+        if method == "cursor/create_plan":
+            view = resolve_create_plan(params)
+            link_session = view.session_id or session_id
+            plan_uri: str | None = None
+            if "acp" in acp_holder:
+                acp = acp_holder["acp"]
+                plans_dir = plans_dir_for_workspace(acp.workspace)
+                if view.plan_uri:
+                    plan_uri = coerce_plan_uri(view.plan_uri, plans_dir=plans_dir)
+                    if plan_uri and not Path(plan_uri).is_file():
+                        for _ in range(3):
+                            await asyncio.sleep(0.1)
+                            if Path(plan_uri).is_file():
+                                break
+                if not plan_uri:
+                    plan_uri = acp.recent_plan_uri(link_session)
+                if not plan_uri:
+                    for _ in range(3):
+                        plan_uri = find_recent_plan_uri(plans_dir, name_hint=view.name)
+                        if plan_uri:
+                            break
+                        await asyncio.sleep(0.1)
+                    if not plan_uri:
+                        plan_uri = find_recent_plan_uri(plans_dir, name_hint=view.name)
+            if plan_uri:
+                view = replace(view, plan_uri=plan_uri)
+            acp_debug(
+                "acp.plan_notify",
+                sessionId=link_session,
+                chatId=chat_id,
+                planUri=view.plan_uri,
+                toolCallId=view.tool_call_id,
+                emitLink="yes" if view.plan_uri and link_session else "no",
+                todos=len(view.todos),
+            )
+            if link_session and "acp" in acp_holder and view.plan_uri:
+                await acp_holder["acp"].emit_plan_link(
+                    link_session,
+                    plan_uri=view.plan_uri,
+                    name=view.name,
+                    chat_id=chat_id,
+                    tool_call_id=view.tool_call_id,
+                    todos=view.todos,
+                )
+            elif link_session and not view.plan_uri:
+                acp_debug("acp.plan_link_miss", sessionId=link_session, name=view.name)
+            if view.plan_uri and resolved.hub_url:
+                with contextlib.suppress(HubError):
+                    await hub.notify(view.name)
+            result = accepted_create_plan_outcome(view)
+            acp_debug(
+                "acp.client_response",
+                method=method,
+                sessionId=link_session,
+                **summarize_hitl_outcome(result),
+            )
+            return result
+
+        if method == "cursor/ask_question":
+            try:
+                questions = validate_questions(params.get("questions"))
+                summary = hitl_summary(method, params)
+                emit = acp_holder["acp"].emit_hitl if "acp" in acp_holder else None
+                resolution = await raise_operator_question(
+                    session_id=session_id,
+                    chat_id=chat_id,
+                    title=params.get("title") if isinstance(params.get("title"), str) else None,
+                    message=summary,
+                    questions=questions,
+                    hub=hub,
+                    emit_hitl=emit,
+                )
+                result = format_ask_question_acp_outcome(resolution)
+            except OperatorQuestionError as exc:
+                result = {"outcome": {"outcome": "cancelled", "reason": exc.reason}}
+            acp_debug(
+                "acp.client_response",
+                method=method,
+                sessionId=session_id,
+                **summarize_hitl_outcome(result),
+            )
+            return result
+
+        if method != "session/request_permission":
+            result = {"outcome": {"outcome": "cancelled"}}
+            acp_debug(
+                "acp.client_response",
+                method=method,
+                sessionId=session_id,
+                **summarize_hitl_outcome(result),
+            )
+            return result
+
+        headline = "Cursor requests permission"
+        summary = hitl_summary(method, params)
         payload = {"method": method, **params}
         if chat_id is not None:
             payload["chatId"] = chat_id
-        pending_item: dict[str, Any] = {
-            "breakpointId": breakpoint_id,
-            "id": breakpoint_id,
-            "kind": {
-                "session/request_permission": "permission",
-                "cursor/ask_question": "question",
-                "cursor/create_plan": "plan",
-            }.get(method, method),
-            "title": headline,
-            "message": summary,
-            "payload": payload,
-            "options": payload.get("options"),
-            "questions": payload.get("questions"),
-        }
-        if session_id:
-            pending_item["sessionId"] = session_id
+        emit_params = dict(params)
         if chat_id is not None:
-            pending_item["chatId"] = chat_id
+            emit_params["chatId"] = chat_id
         if payload.get("plan") is not None:
-            pending_item["plan"] = payload.get("plan")
-        future = hitl_registry.register(breakpoint_id, pending_item)
-        hub_configured = bool(resolved.hub_url)
-        if hub_configured:
-            try:
-                await hub.create_interrupt(
-                    {
-                        "breakpointId": breakpoint_id,
-                        "urgency": "HIGH",
-                        "headline": headline,
-                        "summary": summary,
-                        "payloadContext": payload,
-                        "interactiveFormSchema": {"fields": []},
-                    }
-                )
-            except HubError as exc:
-                logger.warning("HITL hub unavailable (%s), using local resolve bridge", exc)
-                hub_configured = False
-        if session_id and "acp" in acp_holder:
-            emit_params = dict(params)
-            if chat_id is not None:
-                emit_params["chatId"] = chat_id
-            await acp_holder["acp"].emit_hitl(
-                session_id,
-                breakpoint_id,
-                method,
-                emit_params,
-                title=headline,
-                message=summary,
+            emit_params["plan"] = payload.get("plan")
+        emit = acp_holder["acp"].emit_hitl if "acp" in acp_holder else None
+        try:
+            resolution = await raise_hub_interrupt(
+                hub,
+                method=method,
+                headline=headline,
+                summary=summary,
+                payload=payload,
+                session_id=session_id,
+                chat_id=chat_id,
+                emit_hitl=emit,
+                emit_params=emit_params,
             )
-        waiters: list[asyncio.Task[Any]] = [asyncio.create_task(future)]
-        if hub_configured:
-            waiters.append(asyncio.create_task(hub.wait(breakpoint_id)))
-        done, pending = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        resolution = next(iter(done)).result()
-        hitl_registry.discard(breakpoint_id)
+        except HubInterruptError as exc:
+            result = {"outcome": {"outcome": "cancelled", "reason": str(exc)}}
+            acp_debug(
+                "acp.client_response",
+                method=method,
+                sessionId=session_id,
+                **summarize_hitl_outcome(result),
+            )
+            return result
         if isinstance(resolution, dict) and "outcome" in resolution:
-            return resolution
-        if method == "session/request_permission":
+            result = resolution
+        else:
             option_id = resolution.get("optionId") if isinstance(resolution, dict) else None
-            return {
+            result = {
                 "outcome": (
                     {"outcome": "selected", "optionId": option_id}
                     if option_id is not None
                     else {"outcome": "cancelled"}
                 )
             }
-        if method == "cursor/ask_question":
-            raw_answers = resolution.get("answers", {}) if isinstance(resolution, dict) else {}
-            if not isinstance(raw_answers, dict):
-                return {"outcome": {"outcome": "cancelled"}}
-            answers = []
-            for question_id, selected in raw_answers.items():
-                selected_ids = selected if isinstance(selected, list) else [selected]
-                answers.append(
-                    {
-                        "questionId": str(question_id),
-                        "selectedOptionIds": [str(value) for value in selected_ids if value != ""],
-                    }
-                )
-            return {"outcome": {"outcome": "answered", "answers": answers}}
-        decision = resolution.get("decision") if isinstance(resolution, dict) else None
-        if decision == "accepted":
-            return {
-                "outcome": {
-                    "outcome": "accepted",
-                    "planUri": f"pantheon://plans/{breakpoint_id}",
-                }
-            }
-        if decision == "rejected":
-            return {
-                "outcome": {
-                    "outcome": "rejected",
-                    "reason": str(resolution.get("reason") or "Rejected by operator"),
-                }
-            }
-        return {"outcome": {"outcome": "cancelled"}}
+        acp_debug(
+            "acp.client_response",
+            method=method,
+            sessionId=session_id,
+            **summarize_hitl_outcome(result),
+        )
+        return result
 
     async def track_event(event: dict[str, Any]) -> None:
         if event.get("type") not in {"plan", "todos"}:
@@ -331,11 +393,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         handle_hitl,
         [mcp.acp_config()],
         track_event,
+        data_dir=resolved.data_dir,
     )
+    login_session = LoginSession()
+
+    async def list_rehydrate_session_ids() -> list[str]:
+        return [record.session_id for record in await index.list()]
+
+    acp.list_rehydrate_session_ids = list_rehydrate_session_ids
     acp_holder["acp"] = acp
 
-    async def start_acp() -> None:
-        await acp.start()
+    setup_cache: dict[str, Any] = {"at": 0.0, "value": None}
+
+    async def current_setup(*, force: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        cached = setup_cache.get("value")
+        if (
+            not force
+            and isinstance(cached, dict)
+            and now - float(setup_cache.get("at") or 0) < 3.0
+        ):
+            payload = dict(cached)
+            if login_session.login_url:
+                payload["loginUrl"] = login_session.login_url
+            elif "loginUrl" in payload:
+                payload.pop("loginUrl", None)
+            return payload
+        payload = await setup_status(
+            resolved.workspace,
+            resolved.data_dir,
+            package_root=package_root_from_env(),
+            login_url=login_session.login_url,
+        )
+        setup_cache["at"] = now
+        setup_cache["value"] = dict(payload)
+        return payload
+
+    async def discover_sessions_if_empty() -> None:
         if acp.status != "ready" or await index.list():
             return
         try:
@@ -358,6 +452,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
 
+    async def mark_setup_required(detail: str) -> None:
+        acp.status = "setup_required"
+        acp.detail = detail
+
+    async def ensure_acp_for_setup(*, force_probe: bool = False) -> dict[str, Any]:
+        """Start ACP only when runtime+auth are ready; otherwise stay setup_required."""
+        setup = await current_setup(force=force_probe)
+        if not setup_is_ready(setup):
+            if acp.process is not None:
+                await acp.close()
+            await mark_setup_required(str(setup.get("detail") or "Complete Cursor setup"))
+            return setup
+        argv = workspace_cli_argv(resolved.workspace)
+        if not argv:
+            if acp.process is not None:
+                await acp.close()
+            await mark_setup_required("cursor-agent runtime missing under WORKSPACE")
+            return await current_setup(force=True)
+        acp.argv = argv
+        if acp.status == "ready" and acp.process is not None:
+            return setup
+        if acp.process is not None:
+            await acp.restart()
+        else:
+            await acp.start()
+        await discover_sessions_if_empty()
+        return setup
+
     async def sweep_drafts_loop() -> None:
         while True:
             await asyncio.sleep(DRAFT_SWEEP_INTERVAL_SECONDS)
@@ -369,7 +491,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await index.load()
-        await start_acp()
+        await ensure_acp_for_setup(force_probe=True)
         sweep_task = asyncio.create_task(sweep_drafts_loop(), name="draft-sweep")
         try:
             yield
@@ -377,6 +499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sweep_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep_task
+            await login_session.close()
             await acp.close()
             await hub.close()
 
@@ -386,6 +509,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.workspace = workspace
     app.state.hub = hub
     app.state.acp = acp
+    app.state.login_session = login_session
     app.include_router(mcp.router)
 
     @app.exception_handler(WorkspaceError)
@@ -396,8 +520,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def prompt_conflict(_: Request, exc: PromptConflict) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
+    @app.exception_handler(AcpUnavailable)
+    async def acp_unavailable(_: Request, exc: AcpUnavailable) -> JSONResponse:
+        return JSONResponse(
+            {
+                "code": "acp_unavailable",
+                "status": exc.acp_status,
+                "detail": str(exc),
+            },
+            status_code=503,
+        )
+
     @app.exception_handler(AcpError)
     async def acp_error(_: Request, exc: AcpError) -> JSONResponse:
+        if isinstance(exc, AcpUnavailable):
+            return JSONResponse(
+                {
+                    "code": "acp_unavailable",
+                    "status": exc.acp_status,
+                    "detail": str(exc),
+                },
+                status_code=503,
+            )
         return JSONResponse({"detail": str(exc)}, status_code=503)
 
     @app.exception_handler(RpcError)
@@ -412,6 +556,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @api.get("/health")
     async def health() -> dict[str, Any]:
+        setup = await current_setup()
         return {
             "instanceId": resolved.instance_id,
             "instanceNickname": resolved.instance_nickname,
@@ -422,11 +567,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "detail": acp.detail,
                 "promptActive": acp.prompt_active,
                 "lastStderr": acp.last_stderr,
+                "setup": {
+                    "runtime": setup.get("runtime"),
+                    "auth": setup.get("auth"),
+                    "detail": setup.get("detail"),
+                },
             },
             "workspace": str(resolved.workspace),
         }
 
     protected = APIRouter(dependencies=[Depends(require_proxy_secret)])
+
+    @protected.get("/cursor/setup")
+    async def get_cursor_setup() -> dict[str, Any]:
+        # When browser login completes, polling this endpoint starts ACP once.
+        return await ensure_acp_for_setup(force_probe=True)
+
+    @protected.post("/cursor/install")
+    async def post_cursor_install() -> dict[str, Any]:
+        try:
+            argv = await install_runtime(
+                resolved.workspace,
+                package_root=package_root_from_env(),
+                data_dir=resolved.data_dir,
+            )
+        except CursorSetupError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        acp.argv = argv
+        return await ensure_acp_for_setup(force_probe=True)
+
+    @protected.post("/cursor/login/start")
+    async def post_cursor_login_start() -> dict[str, Any]:
+        try:
+            url = await start_login(
+                resolved.workspace,
+                resolved.data_dir,
+                login_session,
+                argv=workspace_cli_argv(resolved.workspace) or None,
+            )
+        except CursorSetupError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        setup = await current_setup(force=True)
+        return {"loginUrl": url, **setup}
+
+    @protected.post("/cursor/login/api-key")
+    async def post_cursor_login_api_key(body: ApiKeyBody) -> dict[str, Any]:
+        try:
+            write_api_key(resolved.data_dir, body.api_key)
+        except CursorSetupError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        await login_session.close()
+        return await ensure_acp_for_setup(force_probe=True)
+
+    @protected.post("/cursor/logout")
+    async def post_cursor_logout() -> dict[str, Any]:
+        await login_session.close()
+        await run_logout(
+            resolved.workspace,
+            resolved.data_dir,
+            argv=workspace_cli_argv(resolved.workspace) or None,
+        )
+        delete_api_key(resolved.data_dir)
+        await acp.close()
+        await mark_setup_required("Signed out — complete Cursor setup")
+        return await current_setup(force=True)
 
     @protected.get("/chats")
     async def list_chats() -> list[dict[str, Any]]:
@@ -467,19 +671,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await index.put(record)
         return _chat_json(record)
 
+    async def _cancel_hub_hitl_for_chat(chat_id: str, session_id: str | None) -> None:
+        """Resolve ACTIVE Hub HITLs for this chat so waits unblock and pushes stop."""
+        cancelled = {"outcome": {"outcome": "cancelled"}}
+        try:
+            active = await hub.active()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"HITL hub unavailable: {exc}") from exc
+        for pending in hub_items_for_chat(active, chat_id, session_id):
+            breakpoint_id = str(pending.get("breakpointId") or pending.get("id") or "")
+            if not breakpoint_id:
+                continue
+            try:
+                await resolve_hub_interrupt(hub, breakpoint_id, cancelled)
+            except HubInterruptError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
     @protected.delete("/chats/{chat_id}", status_code=204)
     async def delete_chat(chat_id: str) -> None:
         record = await index.get(chat_id)
         if record is None:
             raise HTTPException(404, "chat not found")
-        cancelled = {"outcome": {"outcome": "cancelled"}}
-        for pending in hitl_registry.pending_for_chat(chat_id, record.session_id):
-            breakpoint_id = str(pending.get("breakpointId") or pending.get("id") or "")
-            if not breakpoint_id:
-                continue
-            hitl_registry.resolve(breakpoint_id, cancelled)
-            with contextlib.suppress(HubError):
-                await hub.resolve(breakpoint_id, cancelled)
+        await _cancel_hub_hitl_for_chat(chat_id, record.session_id)
         with contextlib.suppress(Exception):
             await acp.cancel(record.session_id)
         await index.delete(chat_id)
@@ -491,13 +704,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @protected.get("/chats/{chat_id}/transcript")
     async def chat_transcript(chat_id: str) -> dict[str, Any]:
-        """Retained transcript snapshot + running startup hint (not authoritative)."""
+        """Cursor-backed transcript snapshot + running startup hint.
+
+        Resyncs session history from Cursor (session/load) so cold clients get the
+        full session, not only a cached local mirror.
+        """
         record = await record_or_404(chat_id)
+        events = await acp.resync_session_history(record.session_id)
         return {
             "chatId": record.chat_id,
             "sessionId": record.session_id,
             "running": acp.prompt_running_for(record.session_id),
-            "events": acp.retained_transcript(record.session_id),
+            "events": events,
         }
 
     @protected.post("/chats/{chat_id}/prompt", status_code=202)
@@ -516,6 +734,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @protected.post("/chats/{chat_id}/cancel", status_code=202)
     async def cancel(chat_id: str) -> dict[str, bool]:
         record = await record_or_404(chat_id)
+        # Hub ACTIVE HITLs keep notifying until resolved — cancel them first so
+        # in-flight hub.wait() unblocks and ACP sees cancelled, then kill the turn.
+        try:
+            await _cancel_hub_hitl_for_chat(chat_id, record.session_id)
+        except HTTPException as exc:
+            logger.warning(
+                "cancel: hub HITL cleanup failed for %s (%s); still cancelling ACP",
+                chat_id,
+                exc.detail,
+            )
         await acp.cancel(record.session_id)
         return {"accepted": True}
 
@@ -619,6 +847,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         paths = await workspace.list(pattern)
         return {"entries": await workspace.entries(path), "files": paths}
 
+    @protected.get("/files/paths")
+    async def files_paths(query: str = Query("")) -> dict[str, Any]:
+        paths = await workspace.paths_matching(query)
+        return {
+            "paths": paths,
+            "entries": [
+                {"path": path, "name": path.split("/")[-1], "type": "file"}
+                for path in paths
+            ],
+        }
+
     @protected.get("/files/search")
     async def search_files(
         query: str | None = None, q: str | None = None, pattern: str = Query("*")
@@ -633,6 +872,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def read_file(path: str) -> dict[str, str]:
         return {"path": path, "content": await workspace.read(path)}
 
+    @protected.get("/plans/content")
+    async def read_plan(path: str) -> dict[str, Any]:
+        plans_dir = plans_dir_for_workspace(resolved.workspace)
+        try:
+            return await asyncio.to_thread(read_plan_file, path, plans_dir=plans_dir)
+        except PlanFileError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @protected.put("/files/content")
     async def write_file(body: FileWrite, path: str | None = None) -> dict[str, Any]:
         target = path or body.path
@@ -640,6 +887,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "path is required")
         await workspace.write(target, body.content)
         return {"path": target, "content": body.content, "written": True}
+
+    @protected.delete("/files/content")
+    async def delete_file(path: str) -> dict[str, Any]:
+        await workspace.delete(path)
+        return {"path": path, "deleted": True}
+
+    @protected.post("/files/rename")
+    async def rename_file(body: FileRename) -> dict[str, Any]:
+        await workspace.rename(body.from_path, body.to_path)
+        return {"path": body.to_path, "renamed": True}
 
     @protected.get("/hitl/active")
     async def active_hitl(
@@ -680,11 +937,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if item_id:
                 seen.add(item_id)
             items.append(enriched)
-        for pending in hitl_registry.pending():
-            pending_id = str(pending.get("id") or pending.get("breakpointId") or "")
-            if pending_id and pending_id not in seen:
-                items.append(pending)
-                seen.add(pending_id)
         return {"items": items}
 
     @protected.post("/hitl/{interrupt_id}/resolve")
@@ -693,16 +945,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         body: ResolveBody,
         mfe_session: str | None = Header(default=None, alias="X-Pantheon-Mfe-Session"),
     ) -> JSONResponse:
-        if hitl_registry.resolve(interrupt_id, body.answer):
-            logger.info("HITL resolved locally for %s", interrupt_id)
-            with contextlib.suppress(HubError):
-                await hub.resolve(interrupt_id, body.answer, mfe_session)
-        else:
-            try:
-                await hub.resolve(interrupt_id, body.answer, mfe_session)
-            except HubError as exc:
-                logger.warning("HITL resolve failed for %s: %s", interrupt_id, exc)
-                raise HTTPException(status_code=404, detail="Unknown HITL interrupt") from exc
+        try:
+            await resolve_hub_interrupt(hub, interrupt_id, body.answer, mfe_session)
+        except HubInterruptError as exc:
+            logger.warning("HITL resolve failed for %s: %s", interrupt_id, exc)
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        logger.info("HITL resolved for %s", interrupt_id)
         return JSONResponse(content=None, status_code=204)
 
     api.include_router(protected)

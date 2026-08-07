@@ -43,6 +43,7 @@ def test_keepalive_then_delivers_event(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pantheon_cursor.app.SSE_PING_INTERVAL", 0.05)
 
     async def subscribe():
+        yield {"type": "stream_ready", "sessionId": "s"}
         yield {"type": "message", "sessionId": "s", "text": "first"}
         await asyncio.sleep(0.12)
         yield {"type": "message", "sessionId": "s", "text": "second"}
@@ -64,6 +65,7 @@ def test_keepalive_then_delivers_event(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_terminal_closes_stream_with_eof() -> None:
     async def subscribe():
+        yield {"type": "stream_ready", "sessionId": "s"}
         yield {"type": "message", "sessionId": "s", "text": "hi"}
         yield {"type": "stop", "sessionId": "s", "reason": "end"}
         yield {"type": "message", "sessionId": "s", "text": "should-not-emit"}
@@ -75,9 +77,34 @@ def test_terminal_closes_stream_with_eof() -> None:
         return frames
 
     frames = asyncio.run(collect())
-    assert len(frames) == 2
-    assert '"type":"message"' in frames[0]
-    assert '"type":"stop"' in frames[1]
+    assert len(frames) == 3
+    assert '"type":"stream_ready"' in frames[0]
+    assert '"type":"message"' in frames[1]
+    assert '"type":"stop"' in frames[2]
+
+
+def test_historical_terminal_does_not_end_before_stream_ready() -> None:
+    """Prior turn stop/error in replay must not close the SSE body."""
+
+    async def subscribe():
+        yield {"type": "message", "sessionId": "s", "text": "old"}
+        yield {"type": "stop", "sessionId": "s", "reason": "end"}
+        yield {"type": "stream_ready", "sessionId": "s"}
+        yield {"type": "message", "sessionId": "s", "text": "live"}
+        yield {"type": "stop", "sessionId": "s", "reason": "end"}
+        yield {"type": "message", "sessionId": "s", "text": "should-not-emit"}
+
+    async def collect() -> list[str]:
+        frames: list[str] = []
+        async for frame in _stream_subscribe_with_ping(subscribe(), end_on_terminal=True):
+            frames.append(frame)
+        return frames
+
+    frames = asyncio.run(collect())
+    assert sum(1 for frame in frames if '"type":"stop"' in frame) == 2
+    assert any('"text":"live"' in frame for frame in frames)
+    assert not any('"text":"should-not-emit"' in frame for frame in frames)
+    assert frames[-1].startswith('data: {"type":"stop"')
 
 
 def test_default_ping_interval() -> None:

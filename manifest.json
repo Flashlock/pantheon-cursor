@@ -73,10 +73,10 @@
       "intent": "process.spawn",
       "params": {
         "binaries": [
-          "cursor-agent"
+          "${WORKSPACE}/bin/cursor-agent/node.exe"
         ]
       },
-      "justification": "Run the Cursor agent CLI."
+      "justification": "Run the workspace-bundled Cursor agent CLI (no global install)."
     }
   ]
 }

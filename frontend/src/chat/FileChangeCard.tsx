@@ -14,6 +14,7 @@ export default function FileChangeCard({
 }) {
   const path = fileChangePath(event);
   const preview = fileChangePreview(event);
+  if (!path) return null;
   const label = fileLabel(path);
 
   return (

@@ -54,6 +54,12 @@ jobs:
         shell: bash
         run: npm run build
 
+      - name: Install Cursor agent CLI seed
+        shell: pwsh
+        run: |
+          irm 'https://cursor.com/install?win32=true' | iex
+          python scripts/vendor_cursor_agent.py
+
       - name: Package Hub zip
         id: package
         shell: bash

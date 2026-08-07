@@ -56,6 +56,10 @@ export function isFocusFileSearchShortcut(event: ModifierKeyEvent): boolean {
   return event.key.toLowerCase() === "f" && hasPrimaryModifier(event) && event.shiftKey;
 }
 
+export function isSaveFileShortcut(event: ModifierKeyEvent): boolean {
+  return event.key.toLowerCase() === "s" && hasPrimaryModifier(event) && !event.shiftKey;
+}
+
 export function handleSidebarListKeyDown(
   event: Pick<KeyboardEvent, "key">,
   options: {

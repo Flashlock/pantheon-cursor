@@ -3,6 +3,7 @@ from pantheon_cursor.hitl_payload import (
     is_read_only_permission,
     omit_null_plan,
     permission_allow_once_option_id,
+    plan_document_from_create_plan,
 )
 
 
@@ -69,3 +70,25 @@ def test_permission_allow_once_option_id() -> None:
 def test_omit_null_plan() -> None:
     assert "plan" not in omit_null_plan({"plan": None, "kind": "permission"})
     assert omit_null_plan({"plan": {"steps": []}})["plan"] == {"steps": []}
+
+
+def test_plan_document_from_create_plan() -> None:
+    doc = plan_document_from_create_plan(
+        {
+            "name": "Ship HITL",
+            "overview": "Fix cold load",
+            "plan": "1. Resync history\n2. Bind sessionId",
+            "todos": [
+                {"content": "Inject sessionId", "status": "pending"},
+                {"content": "Show plan panel", "priority": "high"},
+            ],
+        }
+    )
+    assert doc is not None
+    assert "# Ship HITL" in doc
+    assert "Fix cold load" in doc
+    assert "Resync history" in doc
+    assert "- Inject sessionId" in doc
+    assert "- Show plan panel" in doc
+    assert "pending" not in doc
+    assert "{" not in doc

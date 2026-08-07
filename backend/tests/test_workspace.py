@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from pantheon_cursor import MAX_SEARCH_RESULTS
 from pantheon_cursor.workspace import Workspace, WorkspaceError
 
 
@@ -108,3 +109,66 @@ async def test_workspace_does_not_follow_symlink(tmp_path):
     with pytest.raises(WorkspaceError):
         await workspace.read("link")
     assert "link" not in await workspace.list()
+
+
+@pytest.mark.asyncio
+async def test_workspace_delete_file(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "example.txt").write_text("bye\n")
+    workspace = Workspace(tmp_path)
+    await workspace.delete("src/example.txt")
+    assert not (tmp_path / "src" / "example.txt").exists()
+    with pytest.raises(WorkspaceError, match="file not found"):
+        await workspace.delete("src/example.txt")
+    with pytest.raises(WorkspaceError, match="directories"):
+        await workspace.delete("src")
+    with pytest.raises(WorkspaceError, match="escapes"):
+        await workspace.delete("../outside")
+
+
+@pytest.mark.asyncio
+async def test_workspace_rename_file(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "old.txt").write_text("hello\n")
+    workspace = Workspace(tmp_path)
+    await workspace.rename("src/old.txt", "src/new.txt")
+    assert not (tmp_path / "src" / "old.txt").exists()
+    assert (tmp_path / "src" / "new.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_workspace_rename_rejects_existing_and_escape(tmp_path):
+    (tmp_path / "a.txt").write_text("a\n")
+    (tmp_path / "b.txt").write_text("b\n")
+    (tmp_path / "dir").mkdir()
+    workspace = Workspace(tmp_path)
+    with pytest.raises(WorkspaceError, match="already exists"):
+        await workspace.rename("a.txt", "b.txt")
+    with pytest.raises(WorkspaceError, match="directories"):
+        await workspace.rename("dir", "dir2")
+    with pytest.raises(WorkspaceError, match="file not found"):
+        await workspace.rename("missing.txt", "other.txt")
+    with pytest.raises(WorkspaceError, match="escapes"):
+        await workspace.rename("a.txt", "../outside.txt")
+
+
+@pytest.mark.asyncio
+async def test_paths_matching_uncapped_beyond_list_budget(tmp_path):
+    """@ mentions must find paths that fall past list()'s MAX_SEARCH_RESULTS cut."""
+    early = tmp_path / "aaa"
+    early.mkdir()
+    for index in range(MAX_SEARCH_RESULTS):
+        (early / f"{index:04d}.txt").write_text("x\n")
+    late = tmp_path / "zzz"
+    late.mkdir()
+    (late / "needle_unique.txt").write_text("target\n")
+    workspace = Workspace(tmp_path)
+
+    listed = await workspace.list()
+    assert len(listed) == MAX_SEARCH_RESULTS
+    assert "zzz/needle_unique.txt" not in listed
+
+    matched = await workspace.paths_matching("needle_unique")
+    assert matched == ["zzz/needle_unique.txt"]
+    assert await workspace.paths_matching("") == []
+    assert await workspace.paths_matching("   ") == []

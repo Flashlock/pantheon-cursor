@@ -15,6 +15,15 @@ REQUIRED_FILES = (
     ROOT / "assets" / "icon.svg",
 )
 
+CURSOR_AGENT_DIR = ROOT / "bin" / "cursor-agent"
+
+
+def _is_cursor_runtime(directory: Path) -> bool:
+    node = directory / "node.exe"
+    return node.is_file() and (
+        (directory / "index.js").is_file() or (directory / "dist" / "index.js").is_file()
+    )
+
 
 def add_tree(archive: zipfile.ZipFile, directory: Path, arc_prefix: str) -> None:
     for path in sorted(directory.rglob("*")):
@@ -36,6 +45,12 @@ def main() -> None:
         if not path.is_file():
             raise SystemExit(f"Missing required release file: {path}")
 
+    if not CURSOR_AGENT_DIR.is_dir() or not _is_cursor_runtime(CURSOR_AGENT_DIR):
+        raise SystemExit(
+            f"Missing bundled Cursor agent at {CURSOR_AGENT_DIR} "
+            "(run: python scripts/vendor_cursor_agent.py)"
+        )
+
     mfe_dir = ROOT / "dist_mfe"
     if not mfe_dir.is_dir() or not (mfe_dir / "index.html").is_file():
         raise SystemExit(f"Missing MFE output at {mfe_dir}")
@@ -53,6 +68,7 @@ def main() -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(ROOT / "manifest.json", "manifest.json")
         archive.write(ROOT / "bin" / "pantheon-cursor.exe", "bin/pantheon-cursor.exe")
+        add_tree(archive, CURSOR_AGENT_DIR, "bin/cursor-agent")
         archive.write(ROOT / "docs" / "openapi.json", "docs/openapi.json")
         archive.write(ROOT / "assets" / "icon.svg", "assets/icon.svg")
         add_tree(archive, mfe_dir, "dist_mfe")
