@@ -28,8 +28,13 @@ def _seed_package(package: Path) -> None:
     (package / "manifest.json").write_text("{}", encoding="utf-8")
     agent = package / "bin" / "cursor-agent"
     agent.mkdir(parents=True)
-    (agent / "node.exe").write_bytes(b"MZ")
-    (agent / "index.js").write_text("ok\n", encoding="utf-8")
+    if sys.platform == "win32":
+        (agent / "node.exe").write_bytes(b"MZ")
+        (agent / "index.js").write_text("ok\n", encoding="utf-8")
+    else:
+        cli = agent / "cursor-agent"
+        cli.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        os.chmod(cli, 0o755)
     (agent / SEED_MARKER).write_text("test-seed\n", encoding="utf-8")
 
 
@@ -82,13 +87,12 @@ def test_jailed_env_is_allowlisted_instance_home(tmp_path: Path) -> None:
     assert env["CURSOR_API_KEY"] == "workspace-key"
     assert "CURSOR_SOMETHING" not in env
     assert "SECRET_LEAK" not in env
-    assert env["PATH"] == os.pathsep.join(
-        [r"C:\Windows\System32", str(agent)]
-    )
-    assert "Users\\host" not in env["PATH"]
-    assert "C:\\Program Files" not in env["PATH"]
-    assert env["PANTHEON_INSTANCE_ID"] == "inst"
     if sys.platform == "win32":
+        assert env["PATH"] == os.pathsep.join(
+            [r"C:\Windows\System32", str(agent)]
+        )
+        assert "Users\\host" not in env["PATH"]
+        assert "C:\\Program Files" not in env["PATH"]
         assert env["USERPROFILE"] == str(root)
         assert env["APPDATA"] == str(root / "AppData" / "Roaming")
         assert env["LOCALAPPDATA"] == str(root / "AppData" / "Local")
@@ -103,8 +107,19 @@ def test_jailed_env_is_allowlisted_instance_home(tmp_path: Path) -> None:
         assert (root / "Program Files").is_dir()
         assert (root / "ProgramData").is_dir()
         assert (root / "Users" / "Public").is_dir()
+    else:
+        assert env["PATH"] == os.pathsep.join(["/usr/bin", "/bin", str(agent)])
+        assert env["XDG_CONFIG_HOME"] == str(root / ".config")
+        assert env["TMPDIR"] == str(root / ".cache" / "tmp")
+    assert env["PANTHEON_INSTANCE_ID"] == "inst"
     env_no_file = jailed_env(workspace, data_dir=empty, host_env=host)
     assert "CURSOR_API_KEY" not in env_no_file
+
+
+def _smoke_patch_target() -> str:
+    if sys.platform == "win32":
+        return "pantheon_cursor.cursor_setup.smoke_node_crypto"
+    return "pantheon_cursor.cursor_setup.smoke_linux_agent"
 
 
 @pytest.mark.asyncio
@@ -113,14 +128,15 @@ async def test_install_runtime_materializes(tmp_path: Path) -> None:
     _seed_package(package)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    with patch(
-        "pantheon_cursor.cursor_setup.smoke_node_crypto",
-        new=AsyncMock(return_value=None),
-    ):
+    with patch(_smoke_patch_target(), new=AsyncMock(return_value=None)):
         argv = await install_runtime(workspace, package_root=package)
-    assert Path(argv[0]).name == "node.exe"
-    assert (workspace / "bin" / "cursor-agent" / "index.js").is_file()
-    assert (workspace.resolve() / "Program Files").is_dir()
+    if sys.platform == "win32":
+        assert Path(argv[0]).name == "node.exe"
+        assert (workspace / "bin" / "cursor-agent" / "index.js").is_file()
+        assert (workspace.resolve() / "Program Files").is_dir()
+    else:
+        assert Path(argv[0]).name == "cursor-agent"
+        assert (workspace.resolve() / ".config").is_dir()
 
 
 @pytest.mark.asyncio
@@ -131,16 +147,10 @@ async def test_install_runtime_smoke_failure(tmp_path: Path) -> None:
     workspace.mkdir()
 
     async def failing_smoke(*_args: Any, **_kwargs: Any) -> None:
-        raise CursorSetupError(
-            "In-sandbox Node failed crypto smoke test under instance jail "
-            "(CSPRNG/init). Detail: exit 1"
-        )
+        raise CursorSetupError("smoke failed Detail: exit 1")
 
-    with patch(
-        "pantheon_cursor.cursor_setup.smoke_node_crypto",
-        new=AsyncMock(side_effect=failing_smoke),
-    ):
-        with pytest.raises(CursorSetupError, match="crypto smoke"):
+    with patch(_smoke_patch_target(), new=AsyncMock(side_effect=failing_smoke)):
+        with pytest.raises(CursorSetupError, match="smoke"):
             await install_runtime(workspace, package_root=package)
 
 
@@ -176,10 +186,7 @@ async def test_setup_status_after_install_auth_needed(tmp_path: Path) -> None:
     _seed_package(package)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    with patch(
-        "pantheon_cursor.cursor_setup.smoke_node_crypto",
-        new=AsyncMock(return_value=None),
-    ):
+    with patch(_smoke_patch_target(), new=AsyncMock(return_value=None)):
         await install_runtime(workspace, package_root=package)
     data = tmp_path / "data"
     data.mkdir()
@@ -200,10 +207,7 @@ async def test_probe_auth_ambiguous_is_needed(tmp_path: Path) -> None:
     _seed_package(package)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    with patch(
-        "pantheon_cursor.cursor_setup.smoke_node_crypto",
-        new=AsyncMock(return_value=None),
-    ):
+    with patch(_smoke_patch_target(), new=AsyncMock(return_value=None)):
         await install_runtime(workspace, package_root=package)
     data = tmp_path / "data"
     data.mkdir()
@@ -222,10 +226,7 @@ async def test_setup_status_api_key_ready(tmp_path: Path) -> None:
     _seed_package(package)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    with patch(
-        "pantheon_cursor.cursor_setup.smoke_node_crypto",
-        new=AsyncMock(return_value=None),
-    ):
+    with patch(_smoke_patch_target(), new=AsyncMock(return_value=None)):
         await install_runtime(workspace, package_root=package)
     data = tmp_path / "data"
     write_api_key(data, "key_abc")

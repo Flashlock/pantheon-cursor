@@ -73,7 +73,10 @@ def main() -> int:
     root = package_root()
     backend_src = root / "backend" / "src"
     frontend = root / "frontend"
-    python = root / ".venv" / "Scripts" / "python.exe"
+    if sys.platform == "win32":
+        python = root / ".venv" / "Scripts" / "python.exe"
+    else:
+        python = root / ".venv" / "bin" / "python"
     if not python.is_file():
         raise RuntimeError(f"Development Python not found: {python}")
     npm = shutil.which("npm.cmd" if sys.platform == "win32" else "npm")

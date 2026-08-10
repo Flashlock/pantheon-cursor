@@ -1,9 +1,9 @@
 """Workspace-only Cursor CLI setup: status, materialize, login, API key.
 
-Instance sandbox: child processes get an allowlisted env whose profile and
-Windows layout (ProgramFiles, ProgramData, PUBLIC) live under WORKSPACE.
-PATH is System32 + in-sandbox agent only. Host AppData / credentials / PATH
-are never inherited. Install fails closed if Node crypto smoke fails.
+Instance sandbox: child processes get an allowlisted env whose profile lives
+under WORKSPACE. On Windows that includes AppData/ProgramFiles layout; on Linux
+XDG dirs. PATH is OS system bins + in-sandbox agent only. Host credentials /
+PATH are never inherited. Install fails closed if runtime smoke fails.
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ from typing import Any
 from .cursor_runtime import (
     is_valid_runtime,
     materialize_cursor_agent,
-    node_pair,
     package_root_from_env,
     package_seed_dir,
+    runtime_argv,
     workspace_agent_dir,
 )
 
@@ -106,8 +106,7 @@ def delete_api_key(data_dir: Path) -> None:
 
 
 def workspace_cli_argv(workspace: Path) -> tuple[str, ...]:
-    pair = node_pair(workspace_agent_dir(workspace))
-    return pair or ()
+    return runtime_argv(workspace_agent_dir(workspace)) or ()
 
 
 def setup_is_ready(payload: dict[str, Any]) -> bool:
@@ -127,29 +126,51 @@ def _homedrive_homepath(workspace: Path) -> tuple[str, str]:
 
 
 def ensure_instance_layout(workspace: Path) -> dict[str, Path]:
-    """Create instance-local Windows layout under WORKSPACE (never host trees)."""
+    """Create instance-local profile layout under WORKSPACE (never host trees)."""
     root = workspace.resolve()
-    layout = {
+    layout: dict[str, Path] = {
         "root": root,
-        "appdata": root / "AppData" / "Roaming",
-        "local": root / "AppData" / "Local",
-        "temp": root / "AppData" / "Local" / "Temp",
-        "program_files": root / "Program Files",
-        "program_files_x86": root / "Program Files (x86)",
-        "program_data": root / "ProgramData",
-        "public": root / "Users" / "Public",
         "agent": workspace_agent_dir(root),
     }
-    for directory in (
-        layout["appdata"],
-        layout["local"],
-        layout["temp"],
-        layout["program_files"],
-        layout["program_files_x86"],
-        layout["program_data"],
-        layout["public"],
-    ):
-        directory.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        layout.update(
+            {
+                "appdata": root / "AppData" / "Roaming",
+                "local": root / "AppData" / "Local",
+                "temp": root / "AppData" / "Local" / "Temp",
+                "program_files": root / "Program Files",
+                "program_files_x86": root / "Program Files (x86)",
+                "program_data": root / "ProgramData",
+                "public": root / "Users" / "Public",
+            }
+        )
+        for directory in (
+            layout["appdata"],
+            layout["local"],
+            layout["temp"],
+            layout["program_files"],
+            layout["program_files_x86"],
+            layout["program_data"],
+            layout["public"],
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+    else:
+        layout.update(
+            {
+                "config": root / ".config",
+                "cache": root / ".cache",
+                "data": root / ".local" / "share",
+                "temp": root / ".cache" / "tmp",
+            }
+        )
+        for directory in (
+            layout["config"],
+            layout["cache"],
+            layout["data"],
+            layout["temp"],
+            root / ".cursor",
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
     return layout
 
 
@@ -188,22 +209,22 @@ def jailed_env(
     env["USER"] = INSTANCE_USERNAME
     env["USERNAME"] = INSTANCE_USERNAME
 
-    system_root = _system_root(source)
-    env["SystemRoot"] = system_root
-    env["windir"] = system_root
-    env.setdefault("PATHEXT", source.get("PATHEXT") or source.get("Pathext") or ".COM;.EXE;.BAT;.CMD")
-    env.setdefault("ComSpec", str(Path(system_root) / "System32" / "cmd.exe"))
-    if "SystemDrive" not in env and len(system_root) >= 2 and system_root[1] == ":":
-        env["SystemDrive"] = system_root[:2]
-
-    # PATH: OS loader + in-sandbox agent only (absolute argv still preferred).
-    path_parts = [
-        str(Path(system_root) / "System32"),
-        str(layout["agent"]),
-    ]
-    env["PATH"] = os.pathsep.join(path_parts)
-
     if sys.platform == "win32":
+        system_root = _system_root(source)
+        env["SystemRoot"] = system_root
+        env["windir"] = system_root
+        env.setdefault(
+            "PATHEXT",
+            source.get("PATHEXT") or source.get("Pathext") or ".COM;.EXE;.BAT;.CMD",
+        )
+        env.setdefault("ComSpec", str(Path(system_root) / "System32" / "cmd.exe"))
+        if "SystemDrive" not in env and len(system_root) >= 2 and system_root[1] == ":":
+            env["SystemDrive"] = system_root[:2]
+        path_parts = [
+            str(Path(system_root) / "System32"),
+            str(layout["agent"]),
+        ]
+        env["PATH"] = os.pathsep.join(path_parts)
         env["USERPROFILE"] = home
         drive, path = _homedrive_homepath(root)
         if drive:
@@ -219,10 +240,14 @@ def jailed_env(
         env["ALLUSERSPROFILE"] = str(layout["program_data"])
         env["PUBLIC"] = str(layout["public"])
     else:
-        env["XDG_CONFIG_HOME"] = str(root / ".config")
-        env["XDG_CACHE_HOME"] = str(root / ".cache")
-        env["XDG_DATA_HOME"] = str(root / ".local" / "share")
+        # PATH: system bins + in-sandbox agent only (absolute argv still preferred).
+        env["PATH"] = os.pathsep.join(["/usr/bin", "/bin", str(layout["agent"])])
+        env["XDG_CONFIG_HOME"] = str(layout["config"])
+        env["XDG_CACHE_HOME"] = str(layout["cache"])
+        env["XDG_DATA_HOME"] = str(layout["data"])
         env["TMPDIR"] = str(layout["temp"])
+        env["TMP"] = str(layout["temp"])
+        env["TEMP"] = str(layout["temp"])
 
     # Never inherit host Cursor credentials.
     for key in list(env):
@@ -410,6 +435,35 @@ async def smoke_node_crypto(
         )
 
 
+async def smoke_linux_agent(
+    workspace: Path,
+    argv: tuple[str, ...],
+    *,
+    data_dir: Path | None = None,
+    timeout: float = 20.0,
+) -> None:
+    """Fail closed if in-sandbox cursor-agent cannot start under the jail."""
+    ensure_instance_layout(workspace)
+    try:
+        code, text = await run_cli(
+            argv,
+            workspace,
+            "--version",
+            data_dir=data_dir,
+            timeout=timeout,
+        )
+    except CursorSetupError as exc:
+        raise CursorSetupError(
+            f"In-sandbox cursor-agent failed smoke test: {exc}"
+        ) from exc
+    if code != 0:
+        detail = (text or "").strip() or f"exit {code}"
+        raise CursorSetupError(
+            "In-sandbox cursor-agent failed smoke test under instance jail. "
+            f"Detail: {detail}"
+        )
+
+
 async def install_runtime(
     workspace: Path,
     *,
@@ -426,10 +480,13 @@ async def install_runtime(
     target = materialize_cursor_agent(workspace, package_root=root)
     if target is None or not is_valid_runtime(target):
         raise CursorSetupError("Failed to materialize cursor-agent into WORKSPACE")
-    argv = node_pair(target)
+    argv = runtime_argv(target)
     if not argv:
         raise CursorSetupError("Materialized cursor-agent is incomplete")
-    await smoke_node_crypto(workspace, argv[0], data_dir=data_dir)
+    if sys.platform == "win32":
+        await smoke_node_crypto(workspace, argv[0], data_dir=data_dir)
+    else:
+        await smoke_linux_agent(workspace, argv, data_dir=data_dir)
     return argv
 
 

@@ -38,6 +38,9 @@ def main() -> None:
         raise SystemExit(f"Invalid semver: {args.version}")
 
     write_json_version(ROOT / "manifest.json", version)
+    linux_manifest = ROOT / "manifest.linux.json"
+    if linux_manifest.is_file():
+        write_json_version(linux_manifest, version)
     write_json_version(ROOT / "package.json", version)
     write_json_version(ROOT / "frontend" / "package.json", version)
     write_pyproject_version(ROOT / "backend" / "pyproject.toml", version)

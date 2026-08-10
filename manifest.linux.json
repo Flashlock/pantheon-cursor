@@ -1,0 +1,82 @@
+{
+  "manifestSchemaVersion": 1,
+  "agentId": "com.pantheon.cursor",
+  "packageName": "Cursor",
+  "version": "0.1.0",
+  "description": "Cursor coding agent integration for Pantheon workspaces.",
+  "developer": {
+    "name": "Pantheon",
+    "supportUrl": "https://pantheonhub.com"
+  },
+  "runtime": {
+    "binaryRelativePath": "./bin/pantheon-cursor",
+    "openApiRelativePath": "./docs/openapi.json",
+    "defaultResourceTier": "PERFORMANCE",
+    "supportedPlatforms": [
+      {
+        "os": "linux",
+        "arch": "x86_64"
+      }
+    ]
+  },
+  "instanceConfigSchema": {
+    "fields": [
+      {
+        "id": "WORKSPACE",
+        "type": "PATH",
+        "label": "Workspace",
+        "required": true
+      }
+    ]
+  },
+  "mfeDirectory": "./dist_mfe",
+  "branding": {
+    "iconRelativePath": "./assets/icon.svg",
+    "accentColorHex": "#EDECEC"
+  },
+  "features": {
+    "hitl": true
+  },
+  "customTelemetrySchema": {
+    "visualGrid": []
+  },
+  "capabilities": [
+    {
+      "intent": "network.outbound",
+      "params": {
+        "domains": [
+          "api.cursor.com",
+          "api2.cursor.sh"
+        ]
+      },
+      "justification": "Connect to Cursor services."
+    },
+    {
+      "intent": "filesystem.read",
+      "params": {
+        "paths": [
+          "${WORKSPACE}"
+        ]
+      },
+      "justification": "Read files in the configured workspace."
+    },
+    {
+      "intent": "filesystem.write",
+      "params": {
+        "paths": [
+          "${WORKSPACE}"
+        ]
+      },
+      "justification": "Modify files in the configured workspace."
+    },
+    {
+      "intent": "process.spawn",
+      "params": {
+        "binaries": [
+          "${WORKSPACE}/bin/cursor-agent/cursor-agent"
+        ]
+      },
+      "justification": "Run the workspace-bundled Cursor agent CLI (no global install)."
+    }
+  ]
+}

@@ -2,24 +2,27 @@
 
 Pantheon Cursor runs the Cursor agent CLI against one configured workspace and exposes its chat, model, HITL, and workspace-file APIs through Pantheon Hub. The Hub also serves the production MFE from `dist_mfe`; the Vite process is never exposed directly.
 
-Install into Pantheon Hub from a [GitHub Release](https://github.com/Flashlock/pantheon-cursor/releases) zip asset (`pantheon-cursor-<version>-windows-x86_64.zip`).
+Install into Pantheon Hub from a [GitHub Release](https://github.com/Flashlock/pantheon-cursor/releases) zip that matches the Hub OS:
+
+- Windows Hub: `pantheon-cursor-<version>-windows-x86_64.zip` (windows-only manifest, `bin/pantheon-cursor.exe`)
+- Linux Hub (Fedora x86_64): `pantheon-cursor-<version>-linux-x86_64.zip` (linux-only manifest, `bin/pantheon-cursor`)
 
 ## Requirements
 
-- Windows x86_64
+- Windows x86_64 **or** Linux x86_64 (Fedora)
 - Python 3.11+
 - Node.js 20+ (npm)
 
-The Cursor agent CLI is **bundled** in the release zip as a package seed. Each instance is an isolated sandbox: `WORKSPACE` is the entire Cursor home (profile, AppData, temp) and instance Windows layout env (`ProgramFiles`, `ProgramData`, `PUBLIC`). Node runs only from `{WORKSPACE}/bin/cursor-agent`. Host AppData / Program Files / global CLI / host credentials are never used.
+The Cursor agent CLI is **bundled** in the release zip as a package seed. Each instance is an isolated sandbox: `WORKSPACE` is the entire Cursor home. Host global CLI / host credentials are never used.
 
 ### First-run setup (in the MFE)
 
 A new instance always requires setup before chat. ACP does not start until both steps succeed:
 
-1. **Install into workspace** — copies the package seed to `{WORKSPACE}/bin/cursor-agent`, then crypto-smokes in-sandbox Node under the jail (install fails closed on CSPRNG/crash)
+1. **Install into workspace** — copies the package seed to `{WORKSPACE}/bin/cursor-agent`, then smokes the in-sandbox CLI
 2. **Sign in with Cursor** — CLI opens the system browser for login under the instance jail (or paste a User API key stored only under `PANTHEON_DATA_DIR`)
 
-Do not install the Cursor agent CLI globally on the host.
+Do not install the Cursor agent CLI globally on the host for runtime use.
 
 ## Configuration
 
@@ -36,32 +39,43 @@ On start / install, pantheon-cursor syncs the package seed into:
 
 Run `npm run setup` once, then use:
 
-- `npm run vendor:cursor-agent` — copy a Cursor agent runtime into `bin/cursor-agent/` (`--source` / `CURSOR_AGENT_SOURCE` to a version dir with `node.exe` + `index.js`; defaults to `%LOCALAPPDATA%\cursor-agent\versions\*` only if that host tree still exists)
-- `npm run build` — production MFE, backend tests, generate OpenAPI from FastAPI, freeze `bin/pantheon-cursor.exe`
-- `npm run build:dev` — MFE once, generate OpenAPI from FastAPI, console development launcher at the same binary path
-- `npm run package` — Hub zip (requires vendored `bin/cursor-agent/`)
-- `npm run dev` — development launcher without freezing (OpenAPI rewritten on app create)
+- `npm run vendor:cursor-agent` — copy a Cursor agent runtime into `bin/cursor-agent/`
+  - Windows: `node.exe` + `index.js` (default `%LOCALAPPDATA%\cursor-agent\versions\*`)
+  - Linux: `cursor-agent` binary (default `~/.local/share/cursor-agent/versions\*`)
+- `npm run build` — production MFE, backend tests, OpenAPI, freeze Hub binary
+- `npm run build:dev` — MFE once, OpenAPI, console development launcher
+- `npm run package` — Hub zip for **this OS** (uses `manifest.json` on Windows, `manifest.linux.json` on Linux)
+- `npm run dev` — development launcher without freezing
 - `npm run test` — backend pytest + frontend vitest
 
-The development launcher resolves this package independently of the Hub's sandbox working directory. It runs Uvicorn with reload rooted at `backend/src` and runs `vite build --watch` for the frontend. Both children inherit the launcher's OS standard handles. If either child exits unexpectedly, the launcher logs its exit code and terminates the sibling. Pantheon Hub remains responsible for final Windows process-tree cleanup with `taskkill /T`.
+### Fedora local package
+
+```bash
+curl https://cursor.com/install -fsS | bash
+npm run setup
+npm run vendor:cursor-agent
+npm run build:dev   # or npm run build
+# Hub → Add Agent → this repo root after packaging, or install the linux zip from `npm run package`
+```
+
+Linux packages ship a **static** linux-only `manifest.json` inside the zip (from `manifest.linux.json`). Windows packages keep windows-only `manifest.json`.
 
 ## Package layout
 
 - `backend/` — FastAPI service
 - `frontend/` — Vite MFE source
 - `dist_mfe/` — generated frontend output served by Pantheon Hub
-- `docs/openapi.json` — generated from FastAPI on every app create and build; do not edit by hand
-- `bin/pantheon-cursor.exe` — binary referenced by `manifest.json`
-- `bin/cursor-agent/` — vendored Cursor agent CLI seed (not committed; required for release zip)
-- `manifest.json` — Pantheon agent package manifest (`com.pantheon.cursor`)
+- `docs/openapi.json` — generated from FastAPI on every app create and build
+- `bin/pantheon-cursor.exe` (Windows) or `bin/pantheon-cursor` (Linux)
+- `bin/cursor-agent/` — vendored Cursor agent CLI seed
+- `manifest.json` — Windows package manifest
+- `manifest.linux.json` — Linux package manifest (copied to `manifest.json` inside the linux zip)
 
 ## Releases
-
-Push a semver tag to trigger GitHub Actions:
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The workflow builds on `windows-latest`, installs the Cursor agent CLI as a seed, packages a Hub-installable zip (including `bin/cursor-agent/`), and attaches it to a GitHub Release for that tag.
+CI builds on `windows-latest` and `ubuntu-22.04`, each uploading its OS-specific zip to the GitHub Release.

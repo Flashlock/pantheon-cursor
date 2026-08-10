@@ -1,7 +1,9 @@
-# Pantheon Cursor agent release: Windows x86_64 zip for Hub install.
+# Pantheon Cursor agent release: OS-specific Hub zip (Windows or Linux).
 #
 # Trigger: push tag `v0.1.0` (semver after the leading v).
-# Asset: pantheon-cursor-<version>-windows-x86_64.zip with manifest.json at zip root.
+# Assets:
+#   pantheon-cursor-<version>-windows-x86_64.zip  (windows-only manifest + .exe)
+#   pantheon-cursor-<version>-linux-x86_64.zip    (linux-only manifest + ELF)
 
 name: Release
 
@@ -18,8 +20,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -34,45 +38,6 @@ jobs:
           fi
           echo "version=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Sync version metadata
-        shell: bash
-        run: python scripts/set_version.py "${{ steps.meta.outputs.version }}"
-
-      - name: Setup dependencies
-        shell: bash
-        run: npm run setup
-
-      - name: Build release binary and MFE
-        shell: bash
-        run: npm run build
-
-      - name: Install Cursor agent CLI seed
-        shell: pwsh
-        run: |
-          irm 'https://cursor.com/install?win32=true' | iex
-          python scripts/vendor_cursor_agent.py
-
-      - name: Package Hub zip
-        id: package
-        shell: bash
-        run: |
-          python scripts/package_release.py
-          version="${{ steps.meta.outputs.version }}"
-          asset="dist_release/pantheon-cursor-${version}-windows-x86_64.zip"
-          if [[ ! -f "$asset" ]]; then
-            echo "::error::Expected asset missing: $asset"
-            exit 1
-          fi
-          echo "asset=$asset" >> "${GITHUB_OUTPUT}"
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -81,7 +46,6 @@ jobs:
           set -euo pipefail
           tag="${{ github.ref_name }}"
           version="${{ steps.meta.outputs.version }}"
-          asset="${{ steps.package.outputs.asset }}"
           repo="${{ github.repository }}"
 
           while IFS= read -r stale_id; do
@@ -93,7 +57,80 @@ jobs:
               ".[] | select(.tag_name == \"${tag}\") | .id"
           )
 
-          gh release create "$tag" "$asset" \
+          gh release create "$tag" \
             --title "Pantheon Cursor v${version}" \
-            --notes "Pantheon Cursor agent package v${version} (Windows x86_64). Install the zip asset into Pantheon Hub." \
+            --notes "Pantheon Cursor agent package v${version}. Install the zip that matches your Hub OS (Windows or Linux x86_64)." \
             --verify-tag
+
+  release:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            asset_suffix: windows-x86_64
+          - os: ubuntu-22.04
+            platform: linux
+            asset_suffix: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Sync version metadata
+        shell: bash
+        run: python scripts/set_version.py "${{ needs.prepare.outputs.version }}"
+
+      - name: Setup dependencies
+        shell: bash
+        run: npm run setup
+
+      - name: Install Cursor agent CLI seed (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          irm 'https://cursor.com/install?win32=true' | iex
+          python scripts/vendor_cursor_agent.py
+
+      - name: Install Cursor agent CLI seed (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          curl https://cursor.com/install -fsS | bash
+          # Installer may put the CLI on PATH under ~/.local
+          export PATH="$HOME/.local/bin:$PATH"
+          python scripts/vendor_cursor_agent.py
+
+      - name: Build release binary and MFE
+        shell: bash
+        run: npm run build
+
+      - name: Package Hub zip
+        id: package
+        shell: bash
+        run: |
+          python scripts/package_release.py
+          version="${{ needs.prepare.outputs.version }}"
+          asset="dist_release/pantheon-cursor-${version}-${{ matrix.asset_suffix }}.zip"
+          if [[ ! -f "$asset" ]]; then
+            echo "::error::Expected asset missing: $asset"
+            exit 1
+          fi
+          echo "asset=$asset" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ github.ref_name }}" "${{ steps.package.outputs.asset }}" --clobber

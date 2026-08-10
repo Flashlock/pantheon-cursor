@@ -3,13 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "setup": "python scripts\\setup.py",
-    "build": ".venv\\Scripts\\python.exe scripts\\build.py release",
-    "build:dev": ".venv\\Scripts\\python.exe scripts\\build.py dev",
-    "dev": ".venv\\Scripts\\python.exe dev_launcher.py",
-    "test": ".venv\\Scripts\\python.exe -m pytest backend\\tests && npm --prefix frontend run test",
-    "package": ".venv\\Scripts\\python.exe scripts\\package_release.py",
-    "vendor:cursor-agent": ".venv\\Scripts\\python.exe scripts\\vendor_cursor_agent.py",
-    "set-version": "python scripts\\set_version.py"
+    "setup": "python scripts/setup.py",
+    "build": "python scripts/run_venv.py scripts/build.py release",
+    "build:dev": "python scripts/run_venv.py scripts/build.py dev",
+    "dev": "python scripts/run_venv.py dev_launcher.py",
+    "test": "python scripts/run_venv.py -m pytest backend && npm --prefix frontend run test",
+    "package": "python scripts/run_venv.py scripts/package_release.py",
+    "vendor:cursor-agent": "python scripts/run_venv.py scripts/vendor_cursor_agent.py",
+    "set-version": "python scripts/set_version.py"
   }
 }

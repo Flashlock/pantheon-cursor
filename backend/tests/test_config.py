@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,8 +28,13 @@ def _seed_package(package: Path) -> None:
     (package / "manifest.json").write_text("{}", encoding="utf-8")
     agent = package / "bin" / "cursor-agent"
     agent.mkdir(parents=True)
-    (agent / "node.exe").write_bytes(b"MZ")
-    (agent / "index.js").write_text("ok\n", encoding="utf-8")
+    if sys.platform == "win32":
+        (agent / "node.exe").write_bytes(b"MZ")
+        (agent / "index.js").write_text("ok\n", encoding="utf-8")
+    else:
+        cli = agent / "cursor-agent"
+        cli.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        os.chmod(cli, 0o755)
     (agent / SEED_MARKER).write_text("test-seed\n", encoding="utf-8")
 
 
@@ -61,10 +68,11 @@ def test_settings_resolve_installed_runtime(tmp_path: Path) -> None:
     env = _pantheon_env(workspace, tmp_path / "data")
     env["PANTHEON_AGENT_PACKAGE_ROOT"] = str(package)
     settings = Settings.from_env(env)
-    assert len(settings.cursor_argv) == 2
-    assert Path(settings.cursor_argv[0]).resolve() == (
-        workspace_agent_dir(workspace) / "node.exe"
-    ).resolve()
+    assert len(settings.cursor_argv) >= 1
+    expected = workspace_agent_dir(workspace) / (
+        "node.exe" if sys.platform == "win32" else "cursor-agent"
+    )
+    assert Path(settings.cursor_argv[0]).resolve() == expected.resolve()
 
 
 def test_settings_reject_relative_workspace() -> None:

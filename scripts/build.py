@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,14 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_SRC = PACKAGE_ROOT / "backend" / "src"
 FRONTEND = PACKAGE_ROOT / "frontend"
-BIN_BINARY = PACKAGE_ROOT / "bin" / "pantheon-cursor.exe"
+
+
+def hub_binary_name() -> str:
+    return "pantheon-cursor.exe" if sys.platform == "win32" else "pantheon-cursor"
+
+
+def hub_binary_path() -> Path:
+    return PACKAGE_ROOT / "bin" / hub_binary_name()
 
 
 def run(command: list[str]) -> None:
@@ -70,9 +78,13 @@ def main() -> None:
     if args.mode == "release":
         run([sys.executable, "-m", "pytest", "backend"])
         seed = PACKAGE_ROOT / "bin" / "cursor-agent"
-        node = seed / "node.exe"
-        index = seed / "index.js"
-        if not (node.is_file() and index.is_file()):
+        if sys.platform == "win32":
+            ok = (seed / "node.exe").is_file() and (
+                (seed / "index.js").is_file() or (seed / "dist" / "index.js").is_file()
+            )
+        else:
+            ok = (seed / "cursor-agent").is_file()
+        if not ok:
             print(
                 "warning: bin/cursor-agent seed missing; "
                 "run python scripts/vendor_cursor_agent.py before packaging",
@@ -83,10 +95,20 @@ def main() -> None:
 
     spec = "pantheon-cursor-release.spec" if args.mode == "release" else "pantheon-cursor-dev.spec"
     run([sys.executable, "-m", "PyInstaller", spec, "--noconfirm"])
-    dist_binary = PACKAGE_ROOT / "dist" / f"pantheon-cursor-{args.mode}.exe"
-    BIN_BINARY.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(dist_binary, BIN_BINARY)
-    print(f"Installed {BIN_BINARY}", flush=True)
+    dist_name = f"pantheon-cursor-{args.mode}"
+    if sys.platform == "win32":
+        dist_binary = PACKAGE_ROOT / "dist" / f"{dist_name}.exe"
+    else:
+        dist_binary = PACKAGE_ROOT / "dist" / dist_name
+    if not dist_binary.is_file():
+        raise SystemExit(f"PyInstaller output missing: {dist_binary}")
+
+    dest = hub_binary_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dist_binary, dest)
+    if sys.platform != "win32":
+        os.chmod(dest, dest.stat().st_mode | 0o111)
+    print(f"Installed {dest}", flush=True)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,9 @@
 Hard boundary: never discover PATH / LOCALAPPDATA / global Cursor installs.
 Install root is always ``{WORKSPACE}/bin/cursor-agent``.
 Materialize only via explicit install — never on boot resolve.
+
+Windows seed shape: ``node.exe`` + ``index.js``.
+Linux seed shape: ``cursor-agent`` executable.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ def package_seed_dir(root: Path | None) -> Path | None:
 
 
 def node_pair(directory: Path) -> tuple[str, ...] | None:
+    """Windows Cursor agent layout: node.exe + index.js."""
     node = directory / "node.exe"
     for script in (directory / "index.js", directory / "dist" / "index.js"):
         if node.is_file() and script.is_file():
@@ -58,8 +62,25 @@ def node_pair(directory: Path) -> tuple[str, ...] | None:
     return None
 
 
+def linux_agent_argv(directory: Path) -> tuple[str, ...] | None:
+    """Linux Cursor agent layout: native ``cursor-agent`` binary."""
+    agent = directory / "cursor-agent"
+    if agent.is_file() and os.access(agent, os.X_OK):
+        return (str(agent.resolve()),)
+    # Allow non-executable bit during tests / pre-chmod; still require file.
+    if agent.is_file() and sys.platform != "win32":
+        return (str(agent.resolve()),)
+    return None
+
+
+def runtime_argv(directory: Path) -> tuple[str, ...] | None:
+    if sys.platform == "win32":
+        return node_pair(directory)
+    return linux_agent_argv(directory)
+
+
 def is_valid_runtime(directory: Path) -> bool:
-    return node_pair(directory) is not None
+    return runtime_argv(directory) is not None
 
 
 def read_seed_marker(directory: Path) -> str:
@@ -85,6 +106,11 @@ def materialize_cursor_agent(workspace: Path, *, package_root: Path | None) -> P
             shutil.copytree(seed, target)
             if not (target / SEED_MARKER).is_file():
                 (target / SEED_MARKER).write_text(seed_id + "\n", encoding="utf-8")
+            if sys.platform != "win32":
+                agent = target / "cursor-agent"
+                if agent.is_file():
+                    mode = agent.stat().st_mode
+                    os.chmod(agent, mode | 0o111)
 
     if is_valid_runtime(target):
         return target
@@ -103,7 +129,7 @@ def resolve_cursor_argv(
     is never taken from PATH, LOCALAPPDATA, or CURSOR_AGENT_CLI.
     """
     _ = (env, package_root)
-    pair = node_pair(workspace_agent_dir(workspace))
+    pair = runtime_argv(workspace_agent_dir(workspace))
     return pair or ()
 
 
