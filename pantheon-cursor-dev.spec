@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 
 package_root = Path(SPECPATH).resolve()
 
@@ -7,7 +9,7 @@ a = Analysis(
     [str(package_root / "dev_launcher.py")],
     pathex=[str(package_root)],
     binaries=[],
-    datas=[],
+    datas=collect_data_files("certifi"),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

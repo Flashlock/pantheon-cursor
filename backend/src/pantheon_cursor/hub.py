@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import certifi
 import httpx
 
 
@@ -15,7 +16,9 @@ class HubClient:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.token = token
         self.instance_id = instance_id
-        self.client = httpx.AsyncClient(timeout=20)
+        # Explicit CA bundle so frozen PyInstaller builds (esp. Linux) can create
+        # an SSL context when system default paths are missing.
+        self.client = httpx.AsyncClient(timeout=20, verify=certifi.where())
 
     async def close(self) -> None:
         await self.client.aclose()

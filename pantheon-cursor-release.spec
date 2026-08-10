@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
 package_root = Path(SPECPATH).resolve()
@@ -10,7 +10,7 @@ a = Analysis(
     [str(package_root / "release_launcher.py")],
     pathex=[str(backend_src)],
     binaries=[],
-    datas=[],
+    datas=collect_data_files("certifi"),
     hiddenimports=collect_submodules("uvicorn"),
     hookspath=[],
     hooksconfig={},
