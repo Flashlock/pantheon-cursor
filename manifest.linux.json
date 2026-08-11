@@ -2,7 +2,7 @@
   "manifestSchemaVersion": 1,
   "agentId": "com.pantheon.cursor",
   "packageName": "Cursor",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Cursor coding agent integration for Pantheon workspaces.",
   "developer": {
     "name": "Pantheon",

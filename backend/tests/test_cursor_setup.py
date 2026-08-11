@@ -54,9 +54,10 @@ def test_open_host_default_browser_rejects_non_http() -> None:
 
 
 def test_open_host_default_browser_windows() -> None:
+    # create=True: os.startfile exists only on Windows; Linux CI still runs this branch.
     with (
         patch("pantheon_cursor.cursor_setup.sys.platform", "win32"),
-        patch("pantheon_cursor.cursor_setup.os.startfile") as startfile,
+        patch("pantheon_cursor.cursor_setup.os.startfile", create=True) as startfile,
     ):
         open_host_default_browser("https://cursor.com/login?token=abc")
     startfile.assert_called_once_with("https://cursor.com/login?token=abc")
