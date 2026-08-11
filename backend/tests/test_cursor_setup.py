@@ -11,14 +11,17 @@ import pytest
 from pantheon_cursor.cursor_runtime import SEED_MARKER
 from pantheon_cursor.cursor_setup import (
     CursorSetupError,
+    LoginSession,
     extract_login_url,
     install_runtime,
     jailed_env,
+    open_host_default_browser,
     parse_auth_status,
     probe_auth,
     read_api_key,
     setup_is_ready,
     setup_status,
+    start_login,
     write_api_key,
 )
 
@@ -41,6 +44,65 @@ def _seed_package(package: Path) -> None:
 def test_extract_login_url() -> None:
     text = "Visit https://cursor.com/login?token=abc to continue\n"
     assert extract_login_url(text) == "https://cursor.com/login?token=abc"
+
+
+def test_open_host_default_browser_rejects_non_http() -> None:
+    with pytest.raises(CursorSetupError, match="non-http"):
+        open_host_default_browser("file:///etc/passwd")
+    with pytest.raises(CursorSetupError, match="non-http"):
+        open_host_default_browser("javascript:alert(1)")
+
+
+def test_open_host_default_browser_windows() -> None:
+    with (
+        patch("pantheon_cursor.cursor_setup.sys.platform", "win32"),
+        patch("pantheon_cursor.cursor_setup.os.startfile") as startfile,
+    ):
+        open_host_default_browser("https://cursor.com/login?token=abc")
+    startfile.assert_called_once_with("https://cursor.com/login?token=abc")
+
+
+def test_open_host_default_browser_macos() -> None:
+    with (
+        patch("pantheon_cursor.cursor_setup.sys.platform", "darwin"),
+        patch("pantheon_cursor.cursor_setup.subprocess.Popen") as popen,
+    ):
+        open_host_default_browser("https://cursor.com/login?token=abc")
+    popen.assert_called_once()
+    args, kwargs = popen.call_args
+    assert args[0] == ["open", "https://cursor.com/login?token=abc"]
+    assert kwargs.get("start_new_session") is True
+
+
+def test_open_host_default_browser_linux() -> None:
+    host = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/user",
+        "USER": "user",
+        "DISPLAY": ":0",
+        "WAYLAND_DISPLAY": "wayland-0",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        "XDG_CURRENT_DESKTOP": "GNOME",
+        "DESKTOP_SESSION": "gnome",
+        "LANG": "en_US.UTF-8",
+        "SECRET": "nope",
+    }
+    with (
+        patch("pantheon_cursor.cursor_setup.sys.platform", "linux"),
+        patch.dict("pantheon_cursor.cursor_setup.os.environ", host, clear=True),
+        patch("pantheon_cursor.cursor_setup.Path.is_file", return_value=True),
+        patch("pantheon_cursor.cursor_setup.subprocess.Popen") as popen,
+    ):
+        open_host_default_browser("https://cursor.com/login?token=abc")
+    popen.assert_called_once()
+    args, kwargs = popen.call_args
+    assert args[0] == ["/usr/bin/xdg-open", "https://cursor.com/login?token=abc"]
+    assert kwargs.get("start_new_session") is True
+    env = kwargs["env"]
+    assert env["DISPLAY"] == ":0"
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
+    assert "SECRET" not in env
 
 
 def test_parse_auth_status_fail_closed() -> None:
@@ -234,3 +296,58 @@ async def test_setup_status_api_key_ready(tmp_path: Path) -> None:
     assert status["runtime"] == "ready"
     assert status["auth"] == "ready"
     assert setup_is_ready(status)
+
+
+@pytest.mark.asyncio
+async def test_start_login_soft_fails_browser_open(tmp_path: Path) -> None:
+    package = tmp_path / "package"
+    _seed_package(package)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with patch(_smoke_patch_target(), new=AsyncMock(return_value=None)):
+        argv = await install_runtime(workspace, package_root=package)
+    data = tmp_path / "data"
+    data.mkdir()
+    session = LoginSession()
+    login_url = "https://cursor.com/login?token=softfail"
+
+    class FakeStdout:
+        def __init__(self) -> None:
+            self._chunks = [f"Visit {login_url}\n".encode("utf-8"), b""]
+
+        async def read(self, _n: int) -> bytes:
+            return self._chunks.pop(0) if self._chunks else b""
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = FakeStdout()
+            self.returncode = None
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+        async def wait(self) -> int:
+            self.returncode = self.returncode if self.returncode is not None else 0
+            return self.returncode
+
+    async def fake_exec(*_args: Any, **_kwargs: Any) -> FakeProcess:
+        return FakeProcess()
+
+    with (
+        patch(
+            "pantheon_cursor.cursor_setup.asyncio.create_subprocess_exec",
+            new=fake_exec,
+        ),
+        patch(
+            "pantheon_cursor.cursor_setup.open_host_default_browser",
+            side_effect=OSError("no browser"),
+        ),
+    ):
+        got = await start_login(workspace, data, session, argv=argv)
+    assert got == login_url
+    assert session.login_url == login_url
+    assert session.browser_open_error == "no browser"
+    await session.close()

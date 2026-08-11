@@ -85,6 +85,24 @@ export default function CursorSetupView({
           >
             {authReady ? "Signed in" : "Sign in with Cursor"}
           </Button>
+          {setup?.loginUrl && !authReady ? (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
+              <Typography level="body-xs" sx={{ color: "#9aa0ab" }}>
+                Your host default browser should open for Cursor login. If it does
+                not:
+              </Typography>
+              <Typography
+                component="a"
+                level="body-sm"
+                href={setup.loginUrl}
+                target="_blank"
+                rel="noreferrer"
+                sx={{ color: "#7aa2ff" }}
+              >
+                Open login page
+              </Typography>
+            </Box>
+          ) : null}
           <Typography level="body-xs" sx={{ color: "#9aa0ab", mt: 1 }}>
             Or paste a Cursor User API key
           </Typography>

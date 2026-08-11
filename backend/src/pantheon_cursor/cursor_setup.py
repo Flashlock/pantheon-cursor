@@ -278,6 +278,40 @@ def extract_login_url(text: str) -> str | None:
     return match.group(0).rstrip(").,;]") if match else None
 
 
+_HOST_BROWSER_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "USER",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "DESKTOP_SESSION",
+    "LANG",
+)
+
+
+def open_host_default_browser(url: str) -> None:
+    """Open an https URL with the host OS default browser (outside the jail).
+
+    Temporary until Hub can open external URLs for MFEs. Uses the platform URL
+    handler — not a hard-coded browser binary — and never runs under jailed_env.
+    """
+    if not url.startswith(("https://", "http://")):
+        raise CursorSetupError("Refusing to open non-http(s) login URL")
+    if sys.platform == "win32":
+        os.startfile(url)  # type: ignore[attr-defined]
+        return
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", url], start_new_session=True)
+        return
+    host = os.environ
+    env = {key: host[key] for key in _HOST_BROWSER_ENV_KEYS if key in host}
+    xdg = "/usr/bin/xdg-open" if Path("/usr/bin/xdg-open").is_file() else "xdg-open"
+    subprocess.Popen([xdg, url], env=env or None, start_new_session=True)
+
+
 def parse_auth_status(text: str) -> str:
     # Check negative phrases first — "Not logged in" contains "logged in".
     if AUTH_NEEDED_RE.search(text or ""):
@@ -292,6 +326,7 @@ class LoginSession:
     process: asyncio.subprocess.Process | None = None
     login_url: str | None = None
     error: str | None = None
+    browser_open_error: str | None = None
     reader_task: asyncio.Task[None] | None = None
 
     async def close(self) -> None:
@@ -504,6 +539,7 @@ async def start_login(
     await session.close()
     session.login_url = None
     session.error = None
+    session.browser_open_error = None
     env = jailed_env(workspace, data_dir=data_dir)
     spawn_kwargs: dict[str, Any] = {}
     if sys.platform == "win32":
@@ -557,6 +593,11 @@ async def start_login(
         raise CursorSetupError(session.error)
     if not session.login_url:
         raise CursorSetupError("No login URL from cursor-agent login")
+    try:
+        open_host_default_browser(session.login_url)
+    except Exception as exc:
+        # Non-fatal: login process stays up; MFE can open loginUrl as fallback.
+        session.browser_open_error = str(exc)
     return session.login_url
 
 

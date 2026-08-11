@@ -20,7 +20,7 @@ The Cursor agent CLI is **bundled** in the release zip as a package seed. Each i
 A new instance always requires setup before chat. ACP does not start until both steps succeed:
 
 1. **Install into workspace** — copies the package seed to `{WORKSPACE}/bin/cursor-agent`, then smokes the in-sandbox CLI
-2. **Sign in with Cursor** — CLI opens the system browser for login under the instance jail (or paste a User API key stored only under `PANTHEON_DATA_DIR`)
+2. **Sign in with Cursor** — after `cursor-agent login` yields a URL, pantheon-cursor opens it with the **host OS default browser** (outside the instance jail). The setup UI also shows an “Open login page” fallback. This is temporary until Hub can open external URLs for MFEs. Or paste a User API key stored only under `PANTHEON_DATA_DIR`.
 
 Do not install the Cursor agent CLI globally on the host for runtime use.
 
